@@ -218,7 +218,10 @@ export default function LiveCharts({ data, threshold }) {
   }
 
   const domainId = data[0]?.cable_domain_id ?? 0;
-  const currentSensors = domainId === 1 ? OPTICAL_SENSORS : ELECTRICAL_SENSORS;
+  const sensors = domainId === 1 ? OPTICAL_SENSORS : ELECTRICAL_SENSORS;
+  const currentSensors = data[0]?.power_limit_dbm == null ? sensors : sensors
+    .filter(sensor => sensor.key !== 'vibration')
+    .map(sensor => sensor.key === 'optical_power' ? { ...sensor, label: 'Input Power' } : sensor);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>

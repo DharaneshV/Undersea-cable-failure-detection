@@ -271,8 +271,8 @@ export default function MetricsGrid({ data, prevData }) {
             unit="log" color={SENSOR_OCEAN.current.color} pct={pct(data.optical_ber + 15, 15)} animDelay={120}
           />
           <MetricCard
-            field="optical_power" label="Out Power" value={data.optical_power} prevValue={prevData?.optical_power}
-            unit="dBm" color={SENSOR_OCEAN.temperature.color} pct={pct(data.optical_power, 20)} animDelay={180}
+            field="optical_power" label={data.power_limit_dbm != null ? "Input Power" : "Out Power"} value={data.optical_power} prevValue={prevData?.optical_power}
+            unit="dBm" color={SENSOR_OCEAN.temperature.color} pct={pct(data.optical_power + 40, 50)} animDelay={180}
           />
         </>
       ) : (
@@ -292,7 +292,7 @@ export default function MetricsGrid({ data, prevData }) {
         </>
       )}
       <MetricCard
-        field="vibration" label="Vibration" value={data.vibration} prevValue={prevData?.vibration}
+        field="vibration" label="Vibration" value={data.power_limit_dbm != null ? null : data.vibration} prevValue={prevData?.vibration}
         unit="g" color={SENSOR_OCEAN.vibration.color} pct={pct(Math.abs(data.vibration ?? 0), 2)} animDelay={240}
       />
       <MetricCard

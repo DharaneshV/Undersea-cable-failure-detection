@@ -4,6 +4,8 @@ from fastapi.testclient import TestClient
 
 import api
 from config import SEQ_LEN
+from incidents import IncidentTracker
+from optical import PHASE_START, optical_trace, power_replay
 
 
 @pytest.mark.integration
@@ -56,3 +58,62 @@ def test_fast_replay_keeps_events_between_frames(tmp_path, monkeypatch):
         assert event["estimated_distance_m"] is None
         assert event["location_source"] == "unavailable"
         api.ReportGenerator.generate_pdf([event], {}, str(tmp_path / "event.pdf"))
+
+
+def test_incident_requires_confirmation_and_recovery():
+    tracker = IncidentTracker()
+    sequence = ["cut", None, "cut", "cut"] + ["cut"] * 150
+    sequence += [None, "cut", "shunt", "cut", None, None, "cut", "cut"]
+    assert [i for i, value in enumerate(sequence) if tracker.update(value)] == [3, 161]
+
+
+def test_replay_revises_early_diagnosis_and_keeps_sustained_changes(tmp_path, monkeypatch):
+    class Detector:
+        threshold = 0.3
+
+        def predict(self, df):
+            df["anomaly_score"] = 0.55
+            df["fault_diagnosis"] = "shunt"
+            df.loc[70:149, "fault_diagnosis"] = "degradation"
+            return df
+
+    monkeypatch.setattr(api, "_detector", Detector())
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "datasets").mkdir()
+    row = dict(voltage=220, current=5, temperature=18, vibration=0)
+    pd.DataFrame([row] * 300).to_csv("datasets/test.csv", index=False)
+    with TestClient(api.app).websocket_connect("/ws/stream?dataset=test.csv&speed=Max") as ws:
+        events = []
+        while True:
+            frame = ws.receive_json()
+            if frame.get("done"):
+                break
+            for field in ("new_fault", "updated_fault"):
+                if frame[field]:
+                    events.append((field, frame[field]["_idx"], frame[field]["fault_type"]))
+        assert events == [
+            ("new_fault", 61, "shunt"),
+            ("updated_fault", 61, "degradation"),
+            ("new_fault", 152, "shunt"),
+        ]
+
+
+@pytest.mark.parametrize("name", PHASE_START)
+def test_optical_replay_uses_power_without_labels(name, monkeypatch):
+    trace = optical_trace(pd.read_csv(f"datasets/{name}"))
+    frame, _, limit = power_replay(trace.drop(columns="label"), PHASE_START[name])
+    monkeypatch.setattr(api, "get_detector", lambda: pytest.fail("Unexpected ML inference"))
+    with TestClient(api.app).websocket_connect(f"/ws/stream?dataset={name}&speed=Max") as ws:
+        starts = []
+        while True:
+            data = ws.receive_json()
+            if data.get("done"):
+                break
+            assert data["power_limit_dbm"] == limit
+            if data["new_fault"]:
+                starts.append(data["index"])
+                assert data["new_fault"]["estimated_distance_m"] is None
+    low = frame.optical_power.iloc[SEQ_LEN:] < limit
+    expected = low & low.shift(1, fill_value=False) & ~low.shift(2, fill_value=False)
+    assert starts == expected[expected].index.tolist()
+    assert starts

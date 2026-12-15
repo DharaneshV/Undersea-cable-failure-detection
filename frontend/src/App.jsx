@@ -176,18 +176,18 @@ function ForensicAnalysisTab({ faultLog, datasetName, cableLength, onExport }) {
         </div>
         
         <p style={{ marginBottom: '24px', lineHeight: '1.8' }}>
-          <strong>Model diagnosis:</strong> The system identified a
+          <strong>Incident diagnosis:</strong> The system identified a
           <span className={`sev-badge sev-${severityStr.toLowerCase()}`} style={{margin: '0 10px'}}>
             {latest.fault_type?.replace(/_/g, ' ')}
           </span> 
           with an anomaly score of <strong>{latest.anomaly_score?.toFixed(4)}</strong>.
-          Largest reconstruction errors: <strong>{latest.xai_text}</strong>.
+          Detection evidence: <strong>{latest.xai_text}</strong>.
         </p>
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '20px' }}>
           <div style={{ borderLeft: `3px solid ${severityStr === 'CRITICAL' ? 'var(--danger)' : severityStr === 'HIGH' ? '#ff7b92' : 'var(--warn)'}`, padding: '12px 16px', background: 'rgba(255, 255, 255, 0.5)', borderRadius: '0 8px 8px 0' }}>
             <strong style={{ color: 'var(--txt)' }}>Risk Assessment</strong><br/>
-            Replay severity is based on the model score.
+            Replay severity is based on the anomaly score.
           </div>
           <div style={{ borderLeft: '3px solid var(--bio)', padding: '12px 16px', background: 'rgba(255, 255, 255, 0.5)', borderRadius: '0 8px 8px 0' }}>
             <strong style={{ color: 'var(--txt)' }}>Recommended Action</strong><br/>
@@ -238,7 +238,7 @@ function FaultHistoryTab({ faultLog, selectedDS }) {
         <span>Time</span><span>Type</span><span>Severity</span><span>Log (m)</span>
       </div>
       <div style={{maxHeight: '600px', overflowY: 'auto'}}>
-        {faultLog.slice(0, 100).map((f, idx) => {
+        {faultLog.map((f, idx) => {
           const fs = severityOf(f.anomaly_score);
           return (
             <div key={idx} className="fault-log-row">
@@ -345,6 +345,7 @@ export default function App() {
     ws.onopen = () => setWsStatus('live');
 
     ws.onmessage = (event) => {
+      if (wsRef.current !== ws) return;
       const data = JSON.parse(event.data);
       if (data.done || data.error) {
         setWsStatus(data.error ? 'error' : 'connected');
@@ -363,6 +364,10 @@ export default function App() {
       if (data.new_fault) {
         setFaultLog(prev => [data.new_fault, ...prev]);
         pushToast(data.new_fault);
+      } else if (data.updated_fault) {
+        const revision = data.updated_fault;
+        setFaultLog(prev => prev.map(f => f._idx === revision._idx ? revision : f));
+        setToasts(prev => prev.map(t => t.fault._idx === revision._idx ? { ...t, fault: revision } : t));
       }
     };
 
@@ -426,8 +431,15 @@ export default function App() {
             <select
               id="dataset-select"
               className="control-select"
+              disabled={isPlaying}
               value={selectedDS}
-              onChange={e => setSelectedDS(e.target.value)}
+              onChange={e => {
+                setSelectedDS(e.target.value);
+                setFaultLog([]);
+                setLatestData(null);
+                setProgress({ current: 0, total: 0 });
+                setToasts([]);
+              }}
             >
               {datasets.map(d => <option key={d} value={d}>{d}</option>)}
             </select>
@@ -487,6 +499,9 @@ export default function App() {
             {!latestData ? 'System Ready — Waiting for Stream' : latestData.is_fault ? 'Fault Active' : latestData.is_warning ? 'Warning: Degrading Signal' : 'Cable Operating Normally'}
           </span>
         </div>
+        {latestData?.power_limit_dbm != null && (
+          <span>Optical power rule - two readings below {latestData.power_limit_dbm.toFixed(1)} dBm</span>
+        )}
         {latestData?.is_fault && sev && (
           <div className={`sev-badge ${sev.cls}`}>{sev.label}</div>
         )}

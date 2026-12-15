@@ -87,6 +87,18 @@ Precision, recall and F1 count samples. Each contiguous labeled fault counts as 
 
 To try this candidate in PowerShell, set `$env:MODEL_PATH = "evaluation_plots/electrical_candidate"` before launching the API. Select `showcase_electrical_3min.csv`. To restore the default, run `Remove-Item Env:MODEL_PATH` and restart the API.
 
+## Optical testbed replay
+
+Select `optical_HardFailure_dataset.csv` or `optical_SoftFailure_dataset.csv` in the dashboard. These two recordings use a power rule during replay. The [testbed publisher](https://github.com/Network-And-Services/optical-failure-dataset) describes the induced failures and the timestamps separating normal operation from the experimental periods.
+
+The replay pairs each Ampli1 input-power sample with the latest SPO2 receiver reading no more than six seconds old. It uses the normal period to set a limit at the lower of 6 dB below median power and 1 dB below minimum power. A score of 0.5 marks that limit. The score measures relative power loss. Two consecutive readings below the limit confirm an incident. No cable position is inferred.
+
+Run `python benchmark_optical.py` to compare the default multimodal detector, a fixed 6 dB drop and the confirmed rule. The results in `evaluation_plots/optical_metrics.json` include per-sample metrics and new alerts inside each contiguous labeled interval. A false start is an alert opening outside these intervals. The rule was developed using these same two testbed recordings. Independent field validation is still needed.
+
+## Incident history
+
+Replay confirms model alerts after two consecutive readings of the same type, or immediately for a critical score above 0.70 that also exceeds the model threshold. Two normal readings rearm detection. Three readings of a different fault type confirm a change. During the first 60 samples after an alert, a change revises that incident using `updated_fault` and preserves its original timestamp. Later changes create a new entry. REST predictions continue to report per-sample decisions.
+
 ## Input features
 
 | Feature | Domain | Unit |

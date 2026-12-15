@@ -15,6 +15,8 @@ from pydantic import BaseModel, Field, validator
 from model import CableFaultDetector
 from config import SEQ_LEN, FEATURES, NORMAL_PROFILES
 from utils import ema
+from incidents import IncidentTracker
+from optical import PHASE_START, optical_trace, power_replay
 from reports import ReportGenerator
 
 # In-memory storage for report links (for session duration)
@@ -151,7 +153,7 @@ def get_datasets():
         path = os.path.join("datasets", name)
         try:
             sample = pd.read_csv(path, nrows=SEQ_LEN + 1)
-            if len(sample) > SEQ_LEN and required.issubset(sample.columns):
+            if name in PHASE_START or (len(sample) > SEQ_LEN and required.issubset(sample.columns)):
                 files.append(name)
         except (OSError, ValueError):
             continue
@@ -294,6 +296,8 @@ async def generate_report(request: ReportRequest):
         **request.metadata
     }
 
+    if full_meta["source"] in PHASE_START:
+        full_meta.update(model_version="Optical power rule", threshold=0.5)
     try:
         if request.format == "pdf":
             ReportGenerator.generate_pdf(request.fault_log, full_meta, file_path)
@@ -344,20 +348,29 @@ async def websocket_stream(websocket: WebSocket, dataset: str, speed: str = "2×
         if os.path.exists(log_path):
             fault_log = pd.read_csv(log_path).to_dict('records')
 
-        det = get_detector()
-        if not det:
-            await websocket.send_text(json.dumps({"error": "Model not loaded on server"}))
-            await websocket.close()
-            return
+        optical = dataset in PHASE_START
+        if optical:
+            trace = optical_trace(df_full)
+            result_full, _, limit = power_replay(trace, PHASE_START[dataset])
+            result_full["timestamp"] = pd.to_datetime(result_full.timestamp, unit="s", utc=True)
+            thr = 0.5
+            fault_log = []
+        else:
+            det = get_detector()
+            if not det:
+                await websocket.send_text(json.dumps({"error": "Model not loaded on server"}))
+                await websocket.close()
+                return
 
-        if getattr(det, "electrical_only", False) and "cable_domain_id" in df_full and df_full["cable_domain_id"].ne(0).any():
-            await websocket.send_json({"error": "This model supports electrical readings only"})
-            await websocket.close()
-            return
+            if getattr(det, "electrical_only", False) and "cable_domain_id" in df_full and df_full["cable_domain_id"].ne(0).any():
+                await websocket.send_json({"error": "This model supports electrical readings only"})
+                await websocket.close()
+                return
 
-        # Run prediction in a separate thread to prevent blocking the async event loop
-        result_full = await asyncio.to_thread(det.predict, df_full)
-        thr = det.threshold
+            # Run prediction in a separate thread to prevent blocking the async event loop
+            result_full = await asyncio.to_thread(det.predict, df_full)
+            thr = det.threshold
+            sensor_names = NORMAL_PROFILES if getattr(det, "electrical_only", False) else FEATURES[:-1]
         window = SEQ_LEN
         
         # Dynamically determine cable length from dataset name if possible
@@ -384,8 +397,8 @@ async def websocket_stream(websocket: WebSocket, dataset: str, speed: str = "2×
             dynamic_skip = len(result_full) // 1500
             frame_skip = max(frame_skip, dynamic_skip)
             
-        sensor_names = NORMAL_PROFILES if getattr(det, "electrical_only", False) else FEATURES[:-1]
-        detected_faults = []
+        incidents = IncidentTracker()
+        current_fault = None
 
         # Stream the dataset once through
         for i in range(window, len(result_full)):
@@ -393,17 +406,31 @@ async def websocket_stream(websocket: WebSocket, dataset: str, speed: str = "2×
 
             sc = float(row["anomaly_score"]) if not pd.isna(row["anomaly_score"]) else 0.0
             is_fault = bool(sc > thr)
-            is_warning = bool(0.05 < sc <= thr)
+            is_warning = not optical and 0.05 < sc <= thr
             new_fault = None
-            if is_fault and (not detected_faults or detected_faults[-1]["_idx"] < i - 50):
-                dist = match_fault_distance(i, fault_log)
-                sev_label, sev_cls = severity_of(sc, thr)
-                
-                # Calculate XAI for this specific fault
-                feat_errs = {feat: float(row.get(f"err_{feat}", 0)) for feat in sensor_names}
-                tot_err = sum(feat_errs.values())
-                xai_text = " | ".join([f"{f.title()}: {v/tot_err*100:.0f}%" for f, v in sorted(feat_errs.items(), key=lambda x: x[1], reverse=True)[:2]]) if tot_err > 0 else "Unknown"
+            updated_fault = None
+            diagnosis = row.get("fault_diagnosis", "Anomaly") if is_fault else None
+            opened = incidents.update(diagnosis, critical=not optical and is_fault and sc > 0.70)
+            if not opened and incidents.active is None:
+                current_fault = None
+            scheduled = i % frame_skip == 0 or i == len(result_full) - 1
+            if not (opened or scheduled):
+                continue
 
+            if optical:
+                xai_text = f"Power {row.optical_power:.1f} dBm | Limit {limit:.1f} dBm"
+                is_fault = is_fault and i > window and result_full.iloc[i - 1]["anomaly_score"] > thr
+                is_fault = bool(is_fault)
+            else:
+                errors = {name: float(row.get(f"err_{name}", 0)) for name in sensor_names}
+                total = sum(errors.values())
+                top = sorted(errors.items(), key=lambda item: item[1], reverse=True)[:2]
+                xai_text = " | ".join(f"{k.title()}: {v / total:.0%}" for k, v in top) if total else "Unknown"
+
+            if opened:
+                dist = match_fault_distance(i, fault_log)
+                sev_label, _ = severity_of(sc, thr)
+                
                 if dist is not None and dist > current_cable_length:
                     dist = None
                 fault_obj = {
@@ -416,60 +443,61 @@ async def websocket_stream(websocket: WebSocket, dataset: str, speed: str = "2×
                     "location_source": "fault log" if dist is not None else "unavailable",
                     "xai_text": xai_text
                 }
-                detected_faults.append(fault_obj)
-                new_fault = fault_obj
+                # Overlapping windows can revise the initial diagnosis. Preserve
+                # the original onset and log position while updating the evidence.
+                if current_fault is not None and i - current_fault["_idx"] < SEQ_LEN:
+                    for key in ("fault_type", "severity", "anomaly_score", "xai_text"):
+                        current_fault[key] = fault_obj[key]
+                    updated_fault = current_fault
+                else:
+                    current_fault = new_fault = fault_obj
 
-            if new_fault is not None or i % frame_skip == 0 or i == len(result_full) - 1:
-                # Calculate dynamic health
-                chunk_scores = result_full.iloc[max(0, i - 150): i]["anomaly_score"].values
-                v = chunk_scores[~np.isnan(chunk_scores)]
-                if len(v) == 0:
+            # Calculate dynamic health
+            chunk_scores = result_full.iloc[max(0, i - 150): i]["anomaly_score"].values
+            v = chunk_scores[~np.isnan(chunk_scores)]
+            if len(v) == 0:
+                hp = 100.0
+            else:
+                # Dynamic proportional health calculation
+                ratio = v / max(thr, 1e-8)
+                smoothed_ratio = float(ema(ratio, alpha=0.1)[-1])
+                
+                if smoothed_ratio <= 1.0:
                     hp = 100.0
                 else:
-                    # Dynamic proportional health calculation
-                    ratio = v / max(thr, 1e-8)
-                    smoothed_ratio = float(ema(ratio, alpha=0.1)[-1])
-                    
-                    if smoothed_ratio <= 1.0:
-                        hp = 100.0
-                    else:
-                        penalty = (smoothed_ratio - 1.0) * 35.0
-                        hp = float(np.clip(100.0 - penalty, 0.0, 100.0))
+                    penalty = (smoothed_ratio - 1.0) * 35.0
+                    hp = float(np.clip(100.0 - penalty, 0.0, 100.0))
 
-                feat_errs = {feat: float(row.get(f"err_{feat}", 0)) for feat in sensor_names}
-                tot_err = sum(feat_errs.values())
-                xai_text = " | ".join([f"{f.title()}: {v/tot_err*100:.0f}%" for f, v in sorted(feat_errs.items(), key=lambda x: x[1], reverse=True)[:2]]) if tot_err > 0 else "Unknown"
-                
-                from config import CABLE_LENGTH
-                
-                payload = {
-                    "index": int(i),
-                    "total": int(len(result_full)),
-                    "cable_domain_id":     int(row.get("cable_domain_id", 0)),
-                    "timestamp": str(row.get("timestamp", f"Sample {i}"))[:19],
-                    "voltage":             round(float(row.get("voltage", 0.0)), 2),
-                    "current":             round(float(row.get("current", 0.0)), 3),
-                    "temperature":         round(float(row.get("temperature", 0.0)), 2),
-                    "vibration":           round(float(row.get("vibration", 0.0)), 4),
-                    "acoustic_strain":     round(float(row.get("acoustic_strain", 0.0)), 4),
-                    "optical_osnr":        round(float(row.get("optical_osnr", 20.0)), 2),
-                    "optical_ber":         round(float(row.get("optical_ber", 0.0)), 6),
-                    "optical_power":       round(float(row.get("optical_power", 0.0)), 3),
-                    "cable_distance_norm": round(float(row.get("cable_distance_norm", 0.0)), 4),
-                    "anomaly_score": sc,
-                    "threshold":     thr,
-                    "recon_error":   round(float(row.get("recon_error", 0.0)) if pd.notna(row.get("recon_error", 0.0)) else 0.0, 5),
-                    "is_fault":     is_fault,
-                    "is_warning":   is_warning,
-                    "health_pct":   round(hp, 1),
-                    "xai_text":     xai_text,
-                    "new_fault":    new_fault,
-                    "cable_length": current_cable_length,
-                }
-                await websocket.send_text(json.dumps(payload))
-                
-                if delay > 0:
-                    await asyncio.sleep(delay * frame_skip)
+            payload = {
+                "index": int(i),
+                "power_limit_dbm": limit if optical else None,
+                "total": int(len(result_full)),
+                "cable_domain_id":     int(row.get("cable_domain_id", 0)),
+                "timestamp": str(row.get("timestamp", f"Sample {i}"))[:19],
+                "voltage":             round(float(row.get("voltage", 0.0)), 2),
+                "current":             round(float(row.get("current", 0.0)), 3),
+                "temperature":         round(float(row.get("temperature", 0.0)), 2),
+                "vibration":           round(float(row.get("vibration", 0.0)), 4),
+                "acoustic_strain":     round(float(row.get("acoustic_strain", 0.0)), 4),
+                "optical_osnr":        round(float(row.get("optical_osnr", 20.0)), 2),
+                "optical_ber":         round(float(row.get("optical_ber", 0.0)), 6),
+                "optical_power":       round(float(row.get("optical_power", 0.0)), 3),
+                "cable_distance_norm": round(float(row.get("cable_distance_norm", 0.0)), 4),
+                "anomaly_score": sc,
+                "threshold":     thr,
+                "recon_error":   round(float(row.get("recon_error", 0.0)) if pd.notna(row.get("recon_error", 0.0)) else 0.0, 5),
+                "is_fault":     is_fault,
+                "is_warning":   is_warning,
+                "health_pct":   round(hp, 1),
+                "xai_text":     xai_text,
+                "new_fault":    new_fault,
+                "updated_fault": updated_fault,
+                "cable_length": current_cable_length,
+            }
+            await websocket.send_text(json.dumps(payload))
+
+            if scheduled and delay > 0:
+                await asyncio.sleep(delay * frame_skip)
 
         # Stream complete — notify client and close cleanly
         await websocket.send_text(json.dumps({"done": True}))
