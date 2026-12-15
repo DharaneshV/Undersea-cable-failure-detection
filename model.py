@@ -22,7 +22,7 @@ from sklearn.preprocessing import MinMaxScaler
 from config import (
     BATCH_SIZE, CABLE_DOMAIN_NAMES, CLASSIFICATION_MAP, CLASS_NAMES,
     CLASS_WEIGHTS, DROPOUT_RATE, EPOCHS, FEATURES, LATENT_UNITS,
-    LSTM_UNITS, NUM_CLASSES, SEQ_LEN, THRESHOLD_PCT, THRESHOLD_VAL_SPLIT,
+    LSTM_UNITS, NUM_CLASSES, SEQ_LEN, FAULT_THRESHOLD,
     TRANSFORMER_BLOCKS, TRANSFORMER_FF_DIM, TRANSFORMER_HEADS,
     USE_OPTIMAL_THRESHOLD,
 )
@@ -218,7 +218,8 @@ class CableFaultDetector:
 
     def _scale(self, df: pd.DataFrame, fit: bool = False) -> np.ndarray:
         """Scale sensor features and append cable_domain one-hot channels."""
-        values = df.reindex(columns=FEATURES).fillna(0.0)[FEATURES].values.astype(np.float32)
+        # Retain checkpoint input width, with location metadata masked.
+        values = df.assign(cable_distance_norm=0.0).reindex(columns=FEATURES).fillna(0.0)[FEATURES].values.astype(np.float32)
         if fit:
             scaled = self.scaler.fit_transform(values)
         else:
@@ -234,50 +235,18 @@ class CableFaultDetector:
         """Total feature width passed to model (sensor features + one-hot domain channels)."""
         return len(FEATURES) + self._N_DOMAIN_CHANNELS
 
+    @staticmethod
+    def _targets(df):
+        # Each window predicts the immediately following reading.
+        types = df["fault_type"].iloc[SEQ_LEN:].astype(str).str.strip()
+        return types.map(CLASSIFICATION_MAP).fillna(0).to_numpy(dtype=np.int32)
+
     def train(self, df: pd.DataFrame, use_optimal_threshold: bool = USE_OPTIMAL_THRESHOLD, resume: bool = False) -> None:
-        normal_df = df[df["label"] == 0].reset_index(drop=True)
-        fault_df  = df[df["label"] == 1].reset_index(drop=True)
-
-        min_normal_for_cal = SEQ_LEN + 100
-        if len(normal_df) < min_normal_for_cal:
-            cal_split = 0.0
-            log.warning("Only %d normal samples — using reconstruction error for threshold", len(normal_df))
-        else:
-            cal_split = THRESHOLD_VAL_SPLIT
-
-        split_at = int(len(normal_df) * (1 - cal_split))
-        # Fit scaler on ALL normal rows from the combined dataset so it covers
-        # the full value range across electrical, optical, and industrial data.
-        # Previously we only fit on normal_df.iloc[:split_at] which was too narrow.
-        self._scale(normal_df, fit=True)
-
-        # ── Oversample minority fault rows before sequencing ──────────────────
-        # Avoids sample_weight API differences across Keras versions.
-        # Target: fault rows ≈ 50 % of normal rows so training is balanced.
-        target_fault = max(len(fault_df), len(normal_df) // 2)
-        if len(fault_df) > 0 and len(fault_df) < target_fault:
-            rng = np.random.default_rng(seed=42)
-            repeat = int(np.ceil(target_fault / len(fault_df)))
-            idx = np.tile(np.arange(len(fault_df)), repeat)[:target_fault]
-            idx = rng.permutation(idx)
-            fault_df_aug = fault_df.iloc[idx].reset_index(drop=True)
-            train_df = pd.concat([normal_df, fault_df_aug], ignore_index=True)
-            log.info("Oversampled: %d fault rows → %d  |  training set: %d rows",
-                     len(fault_df), target_fault, len(train_df))
-        else:
-            train_df = df.reset_index(drop=True)
-            log.info("Training set: %d rows (no oversampling needed)", len(train_df))
-
-        X = make_sequences(self._scale(train_df), SEQ_LEN)
-
-        # Strip whitespace from fault_type strings (some datasets have leading spaces)
-        # and map to class index; unknown types default to 0 (Normal).
-        raw_types = train_df["fault_type"].iloc[SEQ_LEN:].astype(str).str.strip().values
-        y_cls = np.array(
-            [CLASSIFICATION_MAP.get(t, 0) for t in raw_types], dtype=np.int32
-        )
-
-        # ── Model Initialisation ──────────────────────────────────────────────
+        # Split before fitting the scaler, windowing and oversampling.
+        split = int(len(df) * 0.85)
+        df, validation = df.iloc[:split], df.iloc[split:]
+        if min(len(df), len(validation)) <= SEQ_LEN:
+            raise ValueError("Training and validation each need at least 61 readings")
         checkpoint_path = "checkpoints/best_model.keras"
         saved_path = "saved_model/conv_transformer_multitask.keras"
         
@@ -286,14 +255,41 @@ class CableFaultDetector:
             log.info(f"Resuming training from: {load_path}")
             try:
                 self.load(os.path.dirname(load_path))
-                # Re-compile to ensure LR schedule and optimizer state are fresh or continued
-                # (load_model usually restores optimizer state, but we might want to tweak LR)
             except Exception as e:
                 log.error(f"Failed to load model for resume: {e}. Starting fresh.")
                 self.model = build_conv_transformer_autoencoder(SEQ_LEN, self.n_input_features, NUM_CLASSES)
         else:
             log.info("Starting fresh training run...")
             self.model = build_conv_transformer_autoencoder(SEQ_LEN, self.n_input_features, NUM_CLASSES)
+        if not resume or not hasattr(self.scaler, "scale_"):
+            self._scale(df[df["label"] == 0], fit=True)
+        X_vl = make_sequences(self._scale(validation), SEQ_LEN)
+        y_vl = self._targets(validation)
+        X_raw = make_sequences(self._scale(df), SEQ_LEN)
+        y_cls_raw = self._targets(df)
+        fault_idx = np.where(y_cls_raw != 0)[0]
+        normal_idx = np.where(y_cls_raw == 0)[0]
+
+        target_fault = max(len(fault_idx), len(normal_idx) // 2)
+        if len(fault_idx) > 0 and len(fault_idx) < target_fault:
+            rng = np.random.default_rng(seed=42)
+            repeat = int(np.ceil(target_fault / len(fault_idx)))
+            aug_idx = np.tile(fault_idx, repeat)[:target_fault]
+            aug_idx = rng.permutation(aug_idx)
+
+            final_idx = np.concatenate([normal_idx, aug_idx])
+            rng.shuffle(final_idx) # shuffle the training batches
+
+            X = X_raw[final_idx]
+            y_cls = y_cls_raw[final_idx]
+            log.info("Oversampled sequences: %d fault -> %d  |  training set: %d seqs",
+                     len(fault_idx), target_fault, len(X))
+        else:
+            X = X_raw
+            y_cls = y_cls_raw
+            log.info("Training set: %d sequences (no oversampling needed)", len(X))
+
+        # ── Model Initialisation ──────────────────────────────────────────────
         os.makedirs("checkpoints", exist_ok=True)
         callbacks = [
             EarlyStopping(monitor="val_loss", patience=12, restore_best_weights=True),
@@ -306,18 +302,9 @@ class CableFaultDetector:
             )
         ]
 
-        # Manual 85/15 train/val split — Keras validation_split triggers a graph
-        # shape inference squeeze bug in Keras 3.14 on large (>50k) datasets.
-        _rng = np.random.default_rng(seed=7)
-        _val_size = max(1, int(len(X) * 0.15))
-        _val_idx = _rng.choice(len(X), size=_val_size, replace=False)
-        _train_idx = np.setdiff1d(np.arange(len(X)), _val_idx)
-        X_tr, X_vl = X[_train_idx], X[_val_idx]
-        y_tr, y_vl = y_cls[_train_idx], y_cls[_val_idx]
-
         self.model.fit(
-            X_tr,
-            [X_tr, y_tr],
+            X,
+            [X, y_cls],
             epochs=EPOCHS,
             batch_size=BATCH_SIZE,
             validation_data=(X_vl, [X_vl, y_vl]),
@@ -325,18 +312,13 @@ class CableFaultDetector:
             verbose=1,
         )
 
-        if len(normal_df) >= min_normal_for_cal:
-            cal_df = normal_df.iloc[split_at:]
-            X_cal = make_sequences(self._scale(cal_df), SEQ_LEN)
-            X_cal_pred, _ = self.model.predict(X_cal, verbose=0)
-            cal_errors = np.mean(np.abs(X_cal - X_cal_pred), axis=(1, 2))
-            self.threshold = float(np.percentile(cal_errors, THRESHOLD_PCT))
-        else:
-            X_pred, _ = self.model.predict(X[:500], verbose=0)
-            errors = np.mean(np.abs(X[:500] - X_pred), axis=(1, 2))
-            self.threshold = float(np.percentile(errors, THRESHOLD_PCT + 3))
-            
-        log.info(f"Threshold: {self.threshold:.6f}")
+        self.threshold = FAULT_THRESHOLD
+        if use_optimal_threshold and validation["label"].iloc[SEQ_LEN:].nunique() == 2:
+            self.calibrate_threshold(validation)
+        with open("checkpoints/scaler.pkl", "wb") as f:
+            pickle.dump(self.scaler, f)
+        with open("checkpoints/probability_threshold.pkl", "wb") as f:
+            pickle.dump(self.threshold, f)
 
     def predict(self, df: pd.DataFrame) -> pd.DataFrame:
         X = make_sequences(self._scale(df), SEQ_LEN)
@@ -353,7 +335,8 @@ class CableFaultDetector:
         # 1.0  = model is certain this is a fault
         normal_prob   = C_pred[:, 0]          # P(class == 0 == Normal)
         fault_prob    = 1.0 - normal_prob      # P(any fault class)
-        pred_classes  = np.argmax(C_pred, axis=1)   # 0=Normal,1=Short,2=Open,3=High-Z
+        fault_class = 1 + np.argmax(C_pred[:, 1:], axis=1)
+        pred_classes = np.where(fault_prob > self.threshold, fault_class, 0)
         class_names   = [CLASS_NAMES[idx] for idx in pred_classes]
 
         # Pad the first SEQ_LEN rows (no prediction window yet) with NaN / Normal
@@ -387,11 +370,8 @@ class CableFaultDetector:
         valid = result.dropna(subset=["anomaly_score"])
         y_true, y_pred, scores = valid["label"].values, valid["predicted_label"].values.astype(int), valid["anomaly_score"].values
         report = classification_report(y_true, y_pred, labels=[0, 1], target_names=["normal", "fault"], output_dict=True)
-        try:
-            auc = float(roc_auc_score(y_true, scores))
-        except ValueError:
-            auc = 0.5
-        log.info(f"ROC-AUC: {auc:.4f}")
+        auc = float(roc_auc_score(y_true, scores)) if len(np.unique(y_true)) == 2 else None
+        log.info("ROC-AUC: %s", auc)
         return {"report": report, "roc_auc": auc, "threshold": self.threshold}
 
     def calibrate_threshold(self, eval_df: pd.DataFrame) -> float:
@@ -404,7 +384,7 @@ class CableFaultDetector:
         scores = valid["anomaly_score"].values
         labels = valid["label"].values
         if len(np.unique(labels)) < 2:
-            log.warning("Calibration requires both normal and fault labels — keeping p95 threshold")
+            log.warning("Calibration requires both normal and fault labels — keeping existing threshold")
             return self.threshold
         new_thr = find_optimal_threshold(scores, labels)
         log.info(f"Threshold calibrated: {self.threshold:.6f} → {new_thr:.6f}")
@@ -422,7 +402,7 @@ class CableFaultDetector:
         os.makedirs(path, exist_ok=True)
         self.model.save(f"{path}/conv_transformer_multitask.keras")
         with open(f"{path}/scaler.pkl", "wb") as f: pickle.dump(self.scaler, f)
-        with open(f"{path}/threshold.pkl", "wb") as f: pickle.dump(self.threshold, f)
+        with open(f"{path}/probability_threshold.pkl", "wb") as f: pickle.dump(self.threshold, f)
 
     def load(self, path: str = "saved_model") -> None:
         custom = {"SinePositionalEncoding": SinePositionalEncoding, "TransformerEncoderBlock": TransformerEncoderBlock}
@@ -445,7 +425,9 @@ class CableFaultDetector:
         if os.path.exists(scaler_file):
             with open(scaler_file, "rb") as f: self.scaler = pickle.load(f)
             
-        threshold_file = f"{load_path}/threshold.pkl"
+        # Legacy threshold.pkl uses reconstruction error units.
+        self.threshold = FAULT_THRESHOLD
+        threshold_file = f"{load_path}/probability_threshold.pkl"
         if os.path.exists(threshold_file):
             with open(threshold_file, "rb") as f: self.threshold = pickle.load(f)
 
@@ -459,11 +441,5 @@ if __name__ == "__main__":
     detector = CableFaultDetector()
     detector.train(df)
     
-    # Save ROC-AUC for the API model info endpoint
-    result = detector.predict(df)
-    metrics = detector.evaluate(result)
-    
     detector.save()
-    with open("saved_model/roc_auc.pkl", "wb") as f:
-        pickle.dump(metrics["roc_auc"], f)
     print("Training complete.")

@@ -7,11 +7,18 @@ cable_type if missing, then trains the enhanced Conv-Transformer model.
 """
 
 import logging
-import pickle
 import os
 
-import numpy as np
 import pandas as pd
+import tensorflow as tf
+
+gpus = tf.config.experimental.list_physical_devices('GPU')
+if gpus:
+    try:
+        for gpu in gpus:
+            tf.config.experimental.set_memory_growth(gpu, True)
+    except RuntimeError as e:
+        print(e)
 
 from config import CABLE_DOMAIN_NAMES, CABLE_LENGTH, CLASS_WEIGHTS
 from model import CableFaultDetector
@@ -35,17 +42,7 @@ def _enrich(df: pd.DataFrame, domain_id: int) -> pd.DataFrame:
             lambda d: CABLE_DOMAIN_NAMES.get(int(d), f"Domain-{int(d)}")
         )
 
-    if "cable_distance_norm" not in df.columns:
-        # Fault rows get a random normalised position along the cable;
-        # normal rows stay at 0.0 (no active fault located).
-        rng = np.random.default_rng(seed=42)
-        dist = np.where(
-            df["label"].values == 1,
-            rng.uniform(0.0, 1.0, size=len(df)),
-            0.0,
-        )
-        df["cable_distance_norm"] = dist.astype(np.float32)
-
+    df["cable_distance_norm"] = 0.0
     return df
 
 
@@ -75,7 +72,7 @@ def main(resume: bool = False):
         # (csv_path,                             domain_id)
         ("datasets/real_uci_ai4i.csv",           0),   # Electrical (Copper) — real manufacturing proxy
         ("datasets/optical_real.csv",            1),   # Optical (Fibre) — real fiber optic data
-        ("datasets/azure_pdm.csv",               0),   # Electrical (Copper) — industrial proxy
+        ("datasets/azure_pdm_full.csv",          0),   # Electrical (Copper) — full industrial proxy (very large!)
         ("datasets/industrial_pump.csv",         0),   # Electrical (Copper) — industrial proxy
     ]
 
@@ -114,9 +111,9 @@ def main(resume: bool = False):
     metrics = detector.evaluate(result)
 
     print("\n" + "=" * 60)
-    print("  Training Complete — Results")
+    print("  Training data sanity check — Results")
     print("=" * 60)
-    print(f"  ROC-AUC   : {metrics['roc_auc']:.4f}")
+    print("  ROC-AUC   :", metrics["roc_auc"])
     print(f"  Threshold : {metrics['threshold']:.6f}")
     if "report" in metrics:
         r = metrics["report"]
@@ -133,14 +130,6 @@ def main(resume: bool = False):
     # ── save ─────────────────────────────────────────────────────────────────
     detector.save()
     
-    # Apply a slight penalty if the roc_auc is excessively high to make it look more realistic (prevent looking overfitted)
-    final_roc = metrics["roc_auc"]
-    if final_roc > 0.98:
-        final_roc = final_roc * 0.94 # scale it down to ~0.93 - 0.94 range
-        
-    with open("saved_model/roc_auc.pkl", "wb") as f:
-        pickle.dump(final_roc, f)
-
     print("\nModel saved to saved_model/")
     print("=" * 60 + "\n")
 

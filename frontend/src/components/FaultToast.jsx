@@ -43,7 +43,7 @@ export default function FaultToast({ fault, onDismiss }) {
       </div>
       <div className="toast-body">
         <span className="toast-title">Fault Detected — {faultType.replace(/_/g, ' ')}</span>
-        <span className="toast-meta">Location: {location} · {time}</span>
+        <span className="toast-meta">Fault log: {location} · {time}</span>
       </div>
       <button className="toast-close" onClick={onDismiss} aria-label="Dismiss">×</button>
       <div className="toast-progress" />

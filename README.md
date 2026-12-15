@@ -5,13 +5,7 @@
 
 ## Project overview
 
-This system monitors undersea fibre-optic and electrical cables in real time.
-It ingests multi-modal telemetry (voltage, current, temperature, vibration,
-acoustic strain, optical OSNR/BER/power) and uses a **Conv-Transformer
-Autoencoder** with a classification head to detect and localise faults.
-
-The live dashboard (React + Vite) streams data via WebSocket from a FastAPI
-backend, with forensic PDF/CSV reporting and XAI-driven root-cause analysis.
+The dashboard replays recorded and simulated cable telemetry through a Conv-Transformer detector. FastAPI serves predictions and streams replay frames to React over WebSocket. The dashboard shows per-sensor reconstruction errors and exports fault events as CSV and PDF.
 
 ---
 
@@ -51,7 +45,7 @@ backend, with forensic PDF/CSV reporting and XAI-driven root-cause analysis.
 
 ### 1. Backend (FastAPI)
 ```bash
-# Create venv and install
+# Use Python 3.11 in a fresh environment
 python -m venv venv
 source venv/bin/activate  # Windows: venv\Scripts\activate
 pip install -r requirements.txt
@@ -79,7 +73,13 @@ docker compose down         # teardown
 
 ---
 
-## Input Features (9 sensors + domain encoding)
+## Verify a replay
+
+Run `python -m pytest tests/test_replay.py -q` from the repository root. The integration test loads the bundled checkpoint and compares REST and WebSocket scores using `showcase_electrical_3min.csv`. Select this file in the dashboard to replay the full example. Set `VITE_API_URL` before starting or building Vite when the API is hosted elsewhere.
+
+For `POST /predict/batch`, send at least 61 chronological readings in `readings`. The first 60 form the history for the first score. For `POST /predict/single`, include the current sensor fields and the preceding 60 readings in `history`.
+
+## Input features
 
 | Feature | Domain | Unit |
 |---------|--------|------|
@@ -91,7 +91,7 @@ docker compose down         # teardown
 | `optical_osnr` | Optical | dB |
 | `optical_ber` | Optical | log₁₀ |
 | `optical_power` | Optical | dBm |
-| `cable_distance_norm` | Spatial | [0–1] |
+| `cable_distance_norm` | Reserved for checkpoint compatibility | Masked to zero |
 
 The model also receives a **10-channel one-hot domain embedding** (`cable_domain_id`)
 for a total of 19 input features per timestep.
@@ -102,10 +102,10 @@ for a total of 19 input features per timestep.
 
 | Feature | Description |
 |---------|-------------|
-| 🌊 Real-time Streaming | High-frequency WebSocket updates from the backend |
+| Replay | WebSocket playback at selectable speeds |
 | 📊 Metrics Grid | Live voltage, current, temperature, vibration, and optical OSNR |
-| 🔌 Cable Route SVG | Animated path showing fault localisation (TDR estimate) |
-| 🧠 Transformer XAI | Explanation of which sensors triggered the anomaly |
+| 3D cable route | Positions from the companion fault log |
+| Reconstruction errors | Sensors with the largest reconstruction errors |
 | 📄 Forensic Reports | Generate PDF/CSV reports of detected events |
 | 🌓 Dark Mode | Premium glassmorphism UI with bioluminescent accents |
 
@@ -119,13 +119,13 @@ Input window (60 timesteps × 19 features)
   [Conv1D + SinePositionalEncoding + TransformerEncoder × 3]
        ↓
   Dual-head output:
-    1. Reconstruction → MAE loss (anomaly score = 1 − P(Normal))
+    1. Reconstruction for per-feature errors
     2. Classification → 4-class (Normal, Short, Open, High-Z)
        ↓
   Threshold calibrated via F1-sweep on validation set
 ```
 
-Trained on **normal data** — faults produce high reconstruction error.
+The alarm score is 1 minus the normal class probability. Scores above the saved probability threshold trigger alarms. Older checkpoints use 0.30 as a demo default. New training runs calibrate on the final 15% of rows when both labels are present. Performance on independent field data remains unverified.
 
 ---
 
@@ -140,12 +140,9 @@ Trained on **normal data** — faults produce high reconstruction error.
 
 ---
 
-## Fault localisation (TDR)
+## Fault locations
 
-Distance = (Signal speed × Time delay) / 2
-
-Signal speed in fibre ≈ 2×10⁸ m/s.
-Time delay is estimated from the sample index of the detected anomaly.
+The API looks up each event in the accompanying fault log. These positions can be simulated. Events without a valid matching distance appear as unavailable and have no map marker.
 
 ---
 

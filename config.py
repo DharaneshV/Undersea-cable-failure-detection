@@ -67,6 +67,7 @@ FEATURES = [
 USE_DERIVED_FEATURES = False  # If True, feature_engineering.py will be invoked
 
 # ── transformer / encoder hyper-parameters ────────────────────────────────────
+FAULT_THRESHOLD = 0.30  # Fallback for models without probability calibration
 SEQ_LEN            = 60    # timesteps per input window
 TRANSFORMER_HEADS  = 8     # ↑ from 4 — richer attention heads
 TRANSFORMER_FF_DIM = 256   # ↑ from 128 — wider feed-forward sub-layer

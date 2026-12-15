@@ -86,6 +86,10 @@ class SensorReading(BaseModel):
         return c
 
 
+class SinglePredictionRequest(SensorReading):
+    history: list[SensorReading] = Field(default_factory=list, max_length=SEQ_LEN)
+
+
 class BatchPredictionRequest(BaseModel):
     readings: list[SensorReading]
     batch_id: str = Field(default="batch", description="Batch identifier for tracking")
@@ -120,21 +124,34 @@ def severity_of(score: float, threshold: float) -> tuple[str, str]:
     if score > 0.05:   return "Degrading",  "sev-warning"
     return                    "Normal",     "sev-normal"
 
-def match_fault_distance(sample_idx: int, fault_log: list) -> float:
+def match_fault_distance(sample_idx: int, fault_log: list) -> float | None:
     for fl in fault_log:
         if isinstance(fl, dict) and "start_sample" in fl and "duration_samples" in fl:
             try:
                 if fl["start_sample"] <= sample_idx < fl["start_sample"] + fl["duration_samples"]:
-                    return float(fl.get("fault_distance_m", 0.0))
+                    distance = float(fl["fault_distance_m"])
+                    if np.isfinite(distance) and distance >= 0:
+                        return distance
             except (KeyError, TypeError, ValueError):
                 pass
-    return 0.0
+    return None
 
 @app.get("/datasets")
 def get_datasets():
     if not os.path.exists("datasets"):
         return {"datasets": []}
-    files = [f for f in os.listdir("datasets") if f.endswith(".csv") and not f.endswith("_fault_log.csv")]
+    files = []
+    required = set(NORMAL_PROFILES)
+    for name in sorted(os.listdir("datasets")):
+        if not name.endswith(".csv") or name.endswith("_fault_log.csv"):
+            continue
+        path = os.path.join("datasets", name)
+        try:
+            sample = pd.read_csv(path, nrows=SEQ_LEN + 1)
+            if len(sample) > SEQ_LEN and required.issubset(sample.columns):
+                files.append(name)
+        except (OSError, ValueError):
+            continue
     return {"datasets": files}
 
 
@@ -156,52 +173,29 @@ def model_info():
     if not det:
         raise HTTPException(status_code=503, detail="Model not loaded")
         
-    import os, pickle
-    # Try to load cached roc_auc from a sidecar file if it exists
-    roc_auc = None
-    roc_path = os.path.join("saved_model", "roc_auc.pkl")
-    if os.path.exists(roc_path):
-        with open(roc_path, "rb") as f:
-            roc_auc = pickle.load(f)
     return {
         "model_type": "conv_transformer_ae",
         "version": "2.0",
-        "features": FEATURES,
+        "features": [name for name in FEATURES if name != "cable_distance_norm"],
         "sequence_length": SEQ_LEN,
         "threshold": det.threshold,
-        "roc_auc": roc_auc,
-        "dataset": "Azure Predictive Maintenance",
-        "architecture": "Conv1D + SinePositionalEncoding + TransformerEncoder × 2 + GlobalAvgPool → Dense(32) bottleneck",
+        "roc_auc": None,
+        "dataset": None,
+        "architecture": "Conv1D + Transformer encoder with reconstruction and classification heads",
     }
 
 
 @app.post("/predict/single")
 @limiter.limit("30/minute")
-async def predict_single(request: Request, reading: SensorReading):
-    """Predict anomaly for a single sensor reading."""
+async def predict_single(request: Request, reading: SinglePredictionRequest):
+    if len(reading.history) != SEQ_LEN:
+        raise HTTPException(400, f"Include {SEQ_LEN} preceding readings in history")
     det = get_detector()
     if not det:
-        raise HTTPException(status_code=503, detail="Model not loaded")
-
-    log.info(f"Prediction request: {reading.dict()}")
-    
-    df = pd.DataFrame([{
-        "voltage":            reading.voltage,
-        "current":            reading.current,
-        "temperature":        reading.temperature,
-        "vibration":          reading.vibration,
-        "acoustic_strain":    reading.acoustic_strain,
-        "optical_osnr":       reading.optical_osnr,
-        "optical_ber":        reading.optical_ber,
-        "optical_power":      reading.optical_power,
-        "cable_distance_norm": reading.cable_distance_norm,
-        "cable_domain_id":    reading.cable_domain_id,
-        "timestamp":          pd.Timestamp.now(),
-        "label":              0,
-        "fault_type":         "none",
-    }])
-    
-    result = det.predict(df)
+        raise HTTPException(503, "Model not loaded")
+    records = [item.model_dump() for item in reading.history]
+    records.append(reading.model_dump(exclude={"history"}))
+    result = await asyncio.to_thread(det.predict, pd.DataFrame(records))
     score = float(result["anomaly_score"].iloc[-1])
     
     return {
@@ -218,10 +212,10 @@ async def predict_single(request: Request, reading: SensorReading):
 async def predict_batch(request: Request, batch: BatchPredictionRequest):
     """Predict anomalies for a batch of sensor readings."""
     # Validate input size FIRST — this is a pure validation, independent of model state
-    if len(batch.readings) < SEQ_LEN:
+    if len(batch.readings) <= SEQ_LEN:
         raise HTTPException(
             status_code=400,
-            detail=f"Need at least {SEQ_LEN} readings for prediction"
+            detail=f"Need at least {SEQ_LEN + 1} readings for prediction"
         )
 
     det = get_detector()
@@ -237,7 +231,7 @@ async def predict_batch(request: Request, batch: BatchPredictionRequest):
     df["label"] = 0
     df["fault_type"] = "none"
     
-    result = det.predict(df)
+    result = await asyncio.to_thread(det.predict, df)
     thr = det.threshold
     
     predictions = []
@@ -285,9 +279,9 @@ async def generate_report(request: ReportRequest):
     # Add system context to metadata
     det = get_detector()
     full_meta = {
-        "deployment_id": "CABLE-ALPHA-9",
+        "deployment_id": "Dataset replay",
         "threshold": float(det.threshold or 0.0) if det else 0.0,
-        "model_version": "2.1.0-transformer",
+        "model_version": "Conv-Transformer",
         "source": request.metadata.get("selected_dataset", "Live Stream"),
         **request.metadata
     }
@@ -324,7 +318,7 @@ async def websocket_stream(websocket: WebSocket, dataset: str, speed: str = "2×
     await websocket.accept()
     try:
         csv_path = os.path.join("datasets", dataset)
-        if not os.path.exists(csv_path):
+        if dataset not in (await asyncio.to_thread(get_datasets))["datasets"]:
             await websocket.send_text(json.dumps({"error": "Dataset not found"}))
             await websocket.close()
             return
@@ -334,6 +328,8 @@ async def websocket_stream(websocket: WebSocket, dataset: str, speed: str = "2×
         max_rows = 20000 if "full" in dataset.lower() else 100000
         df_full = pd.read_csv(csv_path, nrows=max_rows)
 
+        if "optical_osnr" not in df_full:
+            df_full["optical_osnr"] = SensorReading.model_fields["optical_osnr"].default
         log_name = dataset.replace(".csv", "_fault_log.csv")
         log_path = os.path.join("datasets", log_name)
         fault_log = []
@@ -382,40 +378,34 @@ async def websocket_stream(websocket: WebSocket, dataset: str, speed: str = "2×
             row = result_full.iloc[i]
 
             sc = float(row["anomaly_score"]) if not pd.isna(row["anomaly_score"]) else 0.0
-            # anomaly_score is now 1-P(Normal) in [0,1] — use fixed probability thresholds
-            is_fault   = bool(sc > 0.30)   # Medium severity and above = detected fault
-            is_warning = bool(0.05 < sc <= 0.30 and not pd.isna(row["anomaly_score"]))
-            ftype = row.get("fault_type", "none")
-
+            is_fault = bool(sc > thr)
+            is_warning = bool(0.05 < sc <= thr)
             new_fault = None
             if is_fault and (not detected_faults or detected_faults[-1]["_idx"] < i - 50):
                 dist = match_fault_distance(i, fault_log)
                 sev_label, sev_cls = severity_of(sc, thr)
                 
                 # Calculate XAI for this specific fault
-                feat_errs = {feat: float(row.get(f"err_{feat}", 0)) for feat in FEATURES}
+                feat_errs = {feat: float(row.get(f"err_{feat}", 0)) for feat in FEATURES if feat != "cable_distance_norm"}
                 tot_err = sum(feat_errs.values())
                 xai_text = " | ".join([f"{f.title()}: {v/tot_err*100:.0f}%" for f, v in sorted(feat_errs.items(), key=lambda x: x[1], reverse=True)[:2]]) if tot_err > 0 else "Unknown"
 
-                # Fallback to deterministic cable distance if dataset has no spatial coordinates
-                estimated_dist = float(dist)
-                if estimated_dist == 0.0:
-                    # Generate a realistic distance between 50km and the end of the cable
-                    estimated_dist = float(50000.0 + ((i * 123457) % max(1, (current_cable_length - 100000.0))))
-
+                if dist is not None and dist > current_cable_length:
+                    dist = None
                 fault_obj = {
                     "_idx": i, 
                     "timestamp": str(row.get("timestamp", f"Sample {i}"))[:19],
                     "fault_type": row.get("fault_diagnosis", "Anomaly"), 
                     "severity": sev_label,
-                    "anomaly_score": round(sc, 4), 
-                    "estimated_distance_m": estimated_dist,
+                    "anomaly_score": sc,
+                    "estimated_distance_m": dist,
+                    "location_source": "fault log" if dist is not None else "unavailable",
                     "xai_text": xai_text
                 }
                 detected_faults.append(fault_obj)
                 new_fault = fault_obj
 
-            if i % frame_skip == 0 or i == len(result_full) - 1:
+            if new_fault is not None or i % frame_skip == 0 or i == len(result_full) - 1:
                 # Calculate dynamic health
                 chunk_scores = result_full.iloc[max(0, i - 150): i]["anomaly_score"].values
                 v = chunk_scores[~np.isnan(chunk_scores)]
@@ -423,8 +413,7 @@ async def websocket_stream(websocket: WebSocket, dataset: str, speed: str = "2×
                     hp = 100.0
                 else:
                     # Dynamic proportional health calculation
-                    fixed_thr = 0.30
-                    ratio = v / fixed_thr
+                    ratio = v / max(thr, 1e-8)
                     smoothed_ratio = float(ema(ratio, alpha=0.1)[-1])
                     
                     if smoothed_ratio <= 1.0:
@@ -433,7 +422,7 @@ async def websocket_stream(websocket: WebSocket, dataset: str, speed: str = "2×
                         penalty = (smoothed_ratio - 1.0) * 35.0
                         hp = float(np.clip(100.0 - penalty, 0.0, 100.0))
 
-                feat_errs = {feat: float(row.get(f"err_{feat}", 0)) for feat in FEATURES}
+                feat_errs = {feat: float(row.get(f"err_{feat}", 0)) for feat in FEATURES if feat != "cable_distance_norm"}
                 tot_err = sum(feat_errs.values())
                 xai_text = " | ".join([f"{f.title()}: {v/tot_err*100:.0f}%" for f, v in sorted(feat_errs.items(), key=lambda x: x[1], reverse=True)[:2]]) if tot_err > 0 else "Unknown"
                 
@@ -453,8 +442,8 @@ async def websocket_stream(websocket: WebSocket, dataset: str, speed: str = "2×
                     "optical_ber":         round(float(row.get("optical_ber", 0.0)), 6),
                     "optical_power":       round(float(row.get("optical_power", 0.0)), 3),
                     "cable_distance_norm": round(float(row.get("cable_distance_norm", 0.0)), 4),
-                    "anomaly_score": round(sc, 5),
-                    "threshold":     round(thr, 5),
+                    "anomaly_score": sc,
+                    "threshold":     thr,
                     "recon_error":   round(float(row.get("recon_error", 0.0)) if pd.notna(row.get("recon_error", 0.0)) else 0.0, 5),
                     "is_fault":     is_fault,
                     "is_warning":   is_warning,

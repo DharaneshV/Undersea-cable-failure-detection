@@ -16,7 +16,7 @@ class ReportGenerator:
     def generate_csv(fault_log: list, output_path: str):
         """Generates a raw CSV dump of detected faults."""
         if not fault_log:
-            df = pd.DataFrame(columns=["timestamp", "fault_type", "severity", "estimated_distance_m", "status"])
+            df = pd.DataFrame(columns=["timestamp", "fault_type", "severity", "estimated_distance_m", "location_source", "status"])
         else:
             df = pd.DataFrame(fault_log)
         
@@ -26,7 +26,7 @@ class ReportGenerator:
     @staticmethod
     def generate_pdf(fault_log: list, metadata: dict, output_path: str):
         """Generates a professional PDF forensic report."""
-        doc = SimpleDocTemplate(output_path, pagesize=A4)
+        doc = SimpleDocTemplate(output_path, pagesize=A4, leftMargin=24, rightMargin=24)
         styles = getSampleStyleSheet()
         elements = []
 
@@ -47,7 +47,7 @@ class ReportGenerator:
             ["Dataset Source", metadata.get("source", "Simulation")],
             ["Model Version", metadata.get("model_version", "v1.2.0")],
             ["Anomaly Threshold", f"{metadata.get('threshold', 0):.6f}"],
-            ["Total Samples", str(metadata.get("total_samples", 0))],
+            ["Total Samples", str(metadata.get("total_samples", "Unavailable"))],
             ["Total Faults", str(len(fault_log))]
         ]
         t_meta = Table(meta_data, colWidths=[150, 300])
@@ -68,16 +68,18 @@ class ReportGenerator:
         else:
             data = [["Timestamp", "Type", "Severity", "Dist (m)", "Score", "Top Drivers"]]
             for f in fault_log:
+                distance = f.get("estimated_distance_m")
+                location = "Unavailable" if distance is None else f"{distance:.1f}\n{f.get('location_source', 'unspecified')}"
                 data.append([
                     f.get("timestamp", "N/A"),
-                    f.get("fault_type", "None").replace("_", " ").title(),
+                    f.get("fault_type", "None").replace("_", " ").replace(" (", "\n("),
                     f.get("severity", "Medium").upper(),
-                    f"{f.get('estimated_distance_m', 0):.1f}",
+                    location,
                     f"{f.get('anomaly_score', 0):.4f}",
-                    f.get("xai_text", "N/A")
+                    f.get("xai_text", "N/A").replace(" | ", "\n")
                 ])
 
-            t_log = Table(data, colWidths=[100, 100, 70, 60, 60, 150])
+            t_log = Table(data, colWidths=[100, 105, 60, 70, 50, 150])
             t_log.setStyle(TableStyle([
                 ('BACKGROUND', (0, 0), (-1, 0), HexColor("#00ffc8")),
                 ('TEXTCOLOR', (0, 0), (-1, 0), HexColor("#020912")),

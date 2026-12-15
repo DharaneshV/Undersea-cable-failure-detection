@@ -88,8 +88,11 @@ class TestEndpoints:
         assert "datasets" in data
 
     def test_predict_single_valid_reading(self, client):
-        """Single-sample prediction requires SEQ_LEN samples - this is by design."""
-        pytest.skip("Single-sample prediction requires minimum SEQ_LEN samples (60), not 1")
+        reading = dict(voltage=220, current=5, temperature=18, vibration=0)
+        assert client.post("/predict/single", json=reading).status_code == 400
+        assert client.post("/predict/batch", json={"readings": [reading] * SEQ_LEN}).status_code == 400
+        payload = {**reading, "history": [reading] * SEQ_LEN}
+        assert client.post("/predict/single", json=payload).status_code == 200
 
     def test_predict_single_out_of_range(self, client):
         payload = {

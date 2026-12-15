@@ -129,7 +129,7 @@ class ModelRegistry:
         import pickle
         with open(version_dir / "scaler.pkl", "wb") as f:
             pickle.dump(detector.scaler, f)
-        with open(version_dir / "threshold.pkl", "wb") as f:
+        with open(version_dir / "probability_threshold.pkl", "wb") as f:
             pickle.dump(detector.threshold, f)
         
         metadata = {

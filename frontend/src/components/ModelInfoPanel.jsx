@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 
-const API = 'http://localhost:8000';
+import { API_BASE as API } from '../api';
 
 function SkeletonBar({ width = '100%', height = 18 }) {
   return (
@@ -31,17 +31,21 @@ export default function ModelInfoPanel() {
   const [loading, setLoading] = useState(true);
   const [error,   setError]   = useState(false);
 
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     const fetchInfo = () => {
       setLoading(true);
       setError(false);
       fetch(`${API}/model/info`)
-        .then(r => r.json())
+        .then(r => {
+          if (!r.ok) throw new Error('Model unavailable');
+          return r.json();
+        })
         .then(d => { setInfo(d); setLoading(false); })
         .catch(() => { setError(true); setLoading(false); });
     };
     fetchInfo();
-  }, []);
+  }, [attempt]);
 
   if (loading) {
     return (
@@ -58,7 +62,7 @@ export default function ModelInfoPanel() {
       <div style={{ textAlign: 'center', padding: '48px 20px', color: 'var(--text-muted)' }}>
         <div style={{ fontSize: 32, marginBottom: 12 }}>⚠️</div>
         <div style={{ marginBottom: 16, fontSize: 13 }}>Unable to load model info</div>
-        <button className="retry-btn" onClick={fetchInfo}>Retry</button>
+        <button className="retry-btn" onClick={() => setAttempt(value => value + 1)}>Retry</button>
       </div>
     );
   }
@@ -103,10 +107,8 @@ export default function ModelInfoPanel() {
 
       {/* Architecture block */}
       <div className="model-arch-block">
-        <h4>Performance metrics</h4>
-        <div>Real-time telemetry analysis</div>
-        <div>Dynamic anomaly thresholding</div>
-        <div>Multi-sensor feature fusion</div>
+        <h4>Architecture</h4>
+        <div>{info.architecture}</div>
       </div>
 
       {/* Features + data source */}
@@ -122,19 +124,7 @@ export default function ModelInfoPanel() {
         ))}
       </div>
 
-      <div style={{
-        display: 'flex', alignItems: 'center', gap: 8,
-        fontSize: 11, color: 'var(--text-muted)', fontFamily: 'var(--mono)',
-      }}>
-        <span style={{
-          padding: '3px 10px', borderRadius: 12,
-          background: 'rgba(46,213,115,0.1)', border: '1px solid rgba(46,213,115,0.25)',
-          color: 'var(--accent-green)', fontWeight: 700, fontSize: 10,
-        }}>
-          Azure PDM
-        </span>
-        Trained on Microsoft Azure Predictive Maintenance dataset
-      </div>
+      <div>{info.dataset || "Training dataset unverified"}</div>
     </div>
   );
 }

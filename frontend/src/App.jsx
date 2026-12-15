@@ -6,7 +6,9 @@ import MetricsGrid    from './components/MetricsGrid';
 import FaultToast     from './components/FaultToast';
 import ModelInfoPanel from './components/ModelInfoPanel';
 
-const API_BASE  = 'http://localhost:8000';
+import { API_BASE } from './api';
+
+const tabOrder = ['monitor', 'analysis', 'history', 'model'];
 const BUFFER_MAX = 200;
 
 /* ── Severity helper ────────────────────────────────────────────────────── */
@@ -77,7 +79,7 @@ function LiveClock() {
 
 /* ── CSV Export ──────────────────────────────────────────────────────────── */
 function exportCSV(faultLog) {
-  const headers = ['Timestamp', 'Fault type', 'Severity', 'Anomaly score', 'Distance (m)'];
+  const headers = ['Timestamp', 'Fault type', 'Severity', 'Anomaly score', 'Distance (m)', 'Location source'];
   const escapeField = field => {
     const s = String(field ?? '');
     return s.includes(',') || s.includes('"') || s.includes('\n')
@@ -87,7 +89,7 @@ function exportCSV(faultLog) {
   const BOM = '\uFEFF'; // fixes Excel encoding on Windows
   const rows = faultLog.map(f => [
     f.timestamp ?? '', f.fault_type ?? '', f.severity ?? '',
-    f.anomaly_score ?? '', f.estimated_distance_m ?? ''
+    f.anomaly_score ?? '', f.estimated_distance_m ?? '', f.location_source
   ]);
   const csv = BOM + [headers, ...rows].map(r => r.map(escapeField).join(',')).join('\n');
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
@@ -134,9 +136,9 @@ function ForensicAnalysisTab({ faultLog, datasetName, cableLength, onExport }) {
   }
 
   const latest = faultLog[0];
-  const distM = parseFloat(latest.estimated_distance_m ?? 0);
+  const distM = latest.estimated_distance_m;
   const distA = distM;
-  const distB = cableLength - distM;
+  const distB = distM == null ? null : cableLength - distM;
   const severityStr = latest.severity?.toUpperCase() || "UNKNOWN";
   
   return (
@@ -163,40 +165,37 @@ function ForensicAnalysisTab({ faultLog, datasetName, cableLength, onExport }) {
             </div>
           </div>
           <div style={{ background: 'var(--depth-2)', padding: '16px', borderRadius: '12px' }}>
-            <strong style={{ color: 'var(--txt)', fontSize: '12px', textTransform: 'uppercase', letterSpacing: '1px' }}>Location Analysis</strong><br/><br/>
+            <strong style={{ color: 'var(--txt)', fontSize: '12px', textTransform: 'uppercase', letterSpacing: '1px' }}>Location source - {latest.location_source}</strong><br/><br/>
             <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px' }}>
-              <span style={{ color: 'var(--txt-muted)' }}>Distance from Station A:</span> <span>{(distA / 1000).toFixed(2)} km</span>
+              <span style={{ color: 'var(--txt-muted)' }}>Distance from Station A:</span> <span>{distA == null ? 'Unavailable' : (distA / 1000).toFixed(2) + ' km'}</span>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span style={{ color: 'var(--txt-muted)' }}>Distance from Station B:</span> <span>{(distB / 1000).toFixed(2)} km</span>
+              <span style={{ color: 'var(--txt-muted)' }}>Distance from Station B:</span> <span>{distB == null ? 'Unavailable' : (distB / 1000).toFixed(2) + ' km'}</span>
             </div>
           </div>
         </div>
         
         <p style={{ marginBottom: '24px', lineHeight: '1.8' }}>
-          <strong>Root Cause Diagnosis:</strong> The system identified a 
+          <strong>Model diagnosis:</strong> The system identified a
           <span className={`sev-badge sev-${severityStr.toLowerCase()}`} style={{margin: '0 10px'}}>
             {latest.fault_type?.replace(/_/g, ' ')}
           </span> 
-          with a peak anomaly score of <strong>{latest.anomaly_score?.toFixed(4)}</strong>. 
-          The anomaly was primarily driven by <strong>{latest.xai_text}</strong>.
+          with an anomaly score of <strong>{latest.anomaly_score?.toFixed(4)}</strong>.
+          Largest reconstruction errors: <strong>{latest.xai_text}</strong>.
         </p>
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '20px' }}>
           <div style={{ borderLeft: `3px solid ${severityStr === 'CRITICAL' ? 'var(--danger)' : severityStr === 'HIGH' ? '#ff7b92' : 'var(--warn)'}`, padding: '12px 16px', background: 'rgba(255, 255, 255, 0.5)', borderRadius: '0 8px 8px 0' }}>
             <strong style={{ color: 'var(--txt)' }}>Risk Assessment</strong><br/>
-            {severityStr === 'CRITICAL' ? 'Immediate intervention required. High risk of total signal loss or physical structural failure.' : 
-             severityStr === 'HIGH' ? 'Service severely degraded. Maintenance dispatch recommended within 24 hours.' :
-             'Minor degradation detected. Monitor closely for escalation.'}
+            Replay severity is based on the model score.
           </div>
           <div style={{ borderLeft: '3px solid var(--bio)', padding: '12px 16px', background: 'rgba(255, 255, 255, 0.5)', borderRadius: '0 8px 8px 0' }}>
             <strong style={{ color: 'var(--txt)' }}>Recommended Action</strong><br/>
-            Dispatch ROV to {(distA / 1000).toFixed(2)} km mark. Inspect physical casing for {latest.fault_type?.replace(/_/g, ' ')}.
+            Verify this replay event against the original telemetry and fault log.
           </div>
         </div>
       </div>
       <div className="stat-pill-group" style={{ marginTop: '24px', paddingTop: '16px', borderTop: '1px solid var(--glass-border)' }}>
-        <div className="stat-pill">Confidence: 99.1%</div>
         <div className="stat-pill">Domain: {datasetName}</div>
         <div className="stat-pill">Severity: {severityStr}</div>
       </div>
@@ -205,7 +204,7 @@ function ForensicAnalysisTab({ faultLog, datasetName, cableLength, onExport }) {
 }
 
 /* ── Fault History Tab (full page) ──────────────────────────────────────── */
-function FaultHistoryTab({ faultLog, threshold, selectedDS }) {
+function FaultHistoryTab({ faultLog, selectedDS }) {
   if (faultLog.length === 0) {
     return (
       <div className="panel">
@@ -236,7 +235,7 @@ function FaultHistoryTab({ faultLog, threshold, selectedDS }) {
         </div>
       </div>
       <div className="fault-log-header">
-        <span>Time</span><span>Type</span><span>Severity</span><span>Dist (m)</span>
+        <span>Time</span><span>Type</span><span>Severity</span><span>Log (m)</span>
       </div>
       <div style={{maxHeight: '600px', overflowY: 'auto'}}>
         {faultLog.slice(0, 100).map((f, idx) => {
@@ -248,7 +247,7 @@ function FaultHistoryTab({ faultLog, threshold, selectedDS }) {
               </span>
               <span className="log-type">{(f.fault_type ?? '').replace(/_/g, ' ')}</span>
               <span><span className={`sev-badge ${fs.cls}`}>{f.severity || fs.label}</span></span>
-              <span className="log-dist">{f.estimated_distance_m}</span>
+              <span className="log-dist">{f.estimated_distance_m ?? 'Unknown'}</span>
             </div>
           );
         })}
@@ -275,7 +274,6 @@ export default function App() {
   const wsRef = useRef(null);
 
   /* ── Tab Bar Keyboard Navigation ─────────────────────────────────────── */
-  const tabOrder = ['monitor', 'analysis', 'history', 'model'];
   useEffect(() => {
     const bar = document.querySelector('[role="tablist"]');
     if (!bar) return;
@@ -295,13 +293,13 @@ export default function App() {
     };
     bar.addEventListener('keydown', handler);
     return () => bar.removeEventListener('keydown', handler);
-  }, [activeTab, tabOrder]);
+  }, [activeTab]);
 
   /* ── API health check + datasets ──────────────────────────────────────── */
   useEffect(() => {
     fetch(`${API_BASE}/status`)
       .then(r => r.json())
-      .then(() => setApiStatus('ok'))
+      .then(data => setApiStatus(data.status === 'online' ? 'ok' : 'error'))
       .catch(() => setApiStatus('error'));
 
     fetch(`${API_BASE}/datasets`)
@@ -309,7 +307,7 @@ export default function App() {
       .then(d => {
         if (d.datasets?.length) {
           setDatasets(d.datasets);
-          setSelectedDS(d.datasets[0]);
+          setSelectedDS(d.datasets.includes('showcase_electrical_3min.csv') ? 'showcase_electrical_3min.csv' : d.datasets[0]);
         }
       })
       .catch(console.error);
@@ -341,7 +339,7 @@ export default function App() {
     setWsStatus('connecting');
 
     const ws = new WebSocket(
-      `ws://localhost:8000/ws/stream?dataset=${selectedDS}&speed=${speed}`
+      API_BASE.replace(/^http/, 'ws') + '/ws/stream?' + new URLSearchParams({ dataset: selectedDS, speed })
     );
 
     ws.onopen = () => setWsStatus('live');
@@ -349,7 +347,7 @@ export default function App() {
     ws.onmessage = (event) => {
       const data = JSON.parse(event.data);
       if (data.done || data.error) {
-        setWsStatus('connected');
+        setWsStatus(data.error ? 'error' : 'connected');
         ws.close();
         return;
       }
@@ -413,7 +411,7 @@ export default function App() {
           </div>
           <div>
             <div className="header-title">Undersea Cable Monitor</div>
-            <div className="header-sub">Real-time anomaly detection · Fault localisation</div>
+            <div className="header-sub">Telemetry replay and fault analysis</div>
           </div>
         </div>
 
@@ -557,9 +555,9 @@ export default function App() {
               {/* Cable route panel */}
               <div className="panel">
                 <div className="panel-hdr">
-                  <div className="panel-hdr-left">Cable route — fault localisation</div>
+                  <div className="panel-hdr-left">Cable route - fault log positions</div>
                 </div>
-                <CableGraphic faults={faultLog} healthPct={latestData?.health_pct} cableLength={latestData?.cable_length} />
+                <CableGraphic faults={faultLog} cableLength={latestData?.cable_length} />
               </div>
 
               {/* Telemetry + anomaly charts */}
@@ -572,39 +570,40 @@ export default function App() {
             </div>
 
             {/* Right sidebar — fault log */}
-            <div className="right-col">
-              <div className="panel" style={{ flex: 1 }}>
-                <div className="panel-hdr">
-                  <div className="panel-hdr-left">Fault Log ({faultLog.length})</div>
-                  <div className="panel-hdr-right" style={{ display: 'flex', gap: '4px' }}>
-                    <button
-                      className="export-btn"
-                      onClick={() => exportCSV(faultLog)}
-                      disabled={faultLog.length === 0}
-                    >
-                      <Download size={11} aria-hidden="true" /> CSV
-                    </button>
-                    <button
-                      className="export-btn"
-                      style={{ borderColor: 'var(--bio)' }}
-                      onClick={() => exportPDF(faultLog, selectedDS)}
-                      disabled={faultLog.length === 0}
-                    >
-                      <Download size={11} aria-hidden="true" /> PDF
-                    </button>
+            <div className="right-col" style={{ position: 'relative' }}>
+              <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, display: 'flex', flexDirection: 'column' }}>
+                <div className="panel" style={{ flex: 1, display: 'flex', flexDirection: 'column' }}>
+                  <div className="panel-hdr">
+                    <div className="panel-hdr-left">Fault Log ({faultLog.length})</div>
+                    <div className="panel-hdr-right" style={{ display: 'flex', gap: '4px' }}>
+                      <button
+                        className="export-btn"
+                        onClick={() => exportCSV(faultLog)}
+                        disabled={faultLog.length === 0}
+                      >
+                        <Download size={11} aria-hidden="true" /> CSV
+                      </button>
+                      <button
+                        className="export-btn"
+                        style={{ borderColor: 'var(--bio)' }}
+                        onClick={() => exportPDF(faultLog, selectedDS)}
+                        disabled={faultLog.length === 0}
+                      >
+                        <Download size={11} aria-hidden="true" /> PDF
+                      </button>
+                    </div>
                   </div>
-                </div>
-                <div className="fault-log-header">
-                  <span>Time</span><span>Type</span><span>Sev.</span><span>Dist</span>
-                </div>
-                {faultLog.length === 0 ? (
+                  <div className="fault-log-header">
+                    <span>Time</span><span>Type</span><span>Sev.</span><span>Log dist.</span>
+                  </div>
+                  {faultLog.length === 0 ? (
                   <div className="empty-log">System nominal — no faults detected.</div>
                 ) : (
-                  <div className="fault-log-scroll" style={{ maxHeight: 'calc(100vh - 300px)' }}>
+                  <div className="fault-log-scroll" style={{ flex: 1, minHeight: '200px' }}>
                     {faultLog.slice(0, 100).map((f, idx) => {
                       const fs = severityOf(f.anomaly_score);
-                      const distM = parseFloat(f.estimated_distance_m ?? 0);
-                      const distLabel = distM > 1000
+                      const distM = f.estimated_distance_m;
+                      const distLabel = distM == null ? 'Unknown' : distM > 1000
                         ? `${(distM / 1000).toFixed(1)} km`
                         : `${distM.toFixed(0)} m`;
                       return (
@@ -620,6 +619,7 @@ export default function App() {
                     })}
                   </div>
                 )}
+              </div>
               </div>
             </div>
           </div>
@@ -638,7 +638,7 @@ export default function App() {
 
       {/* ── Fault History Tab ────────────────────────────────────────────── */}
       {activeTab === 'history' && (
-        <FaultHistoryTab faultLog={faultLog} threshold={latestData?.threshold} selectedDS={selectedDS} />
+        <FaultHistoryTab faultLog={faultLog} selectedDS={selectedDS} />
       )}
 
       {/* ── Model Info Tab ───────────────────────────────────────────────── */}
