@@ -67,7 +67,7 @@ class TestPredictOutput:
     def detector(self):
         """Load pre-trained detector."""
         detector = CableFaultDetector()
-        if os.path.exists("saved_model"):
+        if os.path.exists("saved_model") or os.path.isfile("checkpoints/best_model.keras"):
             detector.load()
         return detector
 
@@ -126,7 +126,7 @@ class TestPreTrainedModel:
     @pytest.fixture
     def detector(self):
         detector = CableFaultDetector()
-        if os.path.exists("saved_model"):
+        if os.path.exists("saved_model") or os.path.isfile("checkpoints/best_model.keras"):
             detector.load()
         return detector
 

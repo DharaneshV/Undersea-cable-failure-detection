@@ -36,7 +36,7 @@ def _inject_fault(
     end = min(start + duration, len(df))
     n   = end - start
 
-    if fault_type == "cable_cut":
+    if fault_type in ("physical_cut", "cable_cut"):
         df.iloc[start:end, df.columns.get_loc("voltage")]   = rng.uniform(0, 10,   n)
         df.iloc[start:end, df.columns.get_loc("current")]   = rng.uniform(0, 0.1,  n)
         df.iloc[start:end, df.columns.get_loc("vibration")] = rng.normal(0.8, 0.3, n)
@@ -50,7 +50,7 @@ def _inject_fault(
             np.sin(t) * rng.uniform(5, 15)
         )
 
-    elif fault_type == "overheating":
+    elif fault_type in ("high_impedance_degradation", "overheating"):
         ramp = np.linspace(0, 1, n)
         df.iloc[start:end, df.columns.get_loc("temperature")] += (
             ramp * rng.uniform(15, 35)
@@ -59,7 +59,7 @@ def _inject_fault(
             ramp * rng.uniform(1, 3)
         )
 
-    elif fault_type == "insulation_failure":
+    elif fault_type in ("shunt_fault", "insulation_failure"):
         ramp = np.linspace(0, 1, n)
         df.iloc[start:end, df.columns.get_loc("voltage")] -= (
             ramp * rng.uniform(20, 60)
@@ -70,6 +70,9 @@ def _inject_fault(
         df.iloc[start:end, df.columns.get_loc("current")] += (
             ramp * rng.uniform(0.5, 2)
         )
+
+    else:
+        raise ValueError(f"Unknown simulated fault: {fault_type}")
 
     return df
 

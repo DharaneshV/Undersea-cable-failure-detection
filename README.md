@@ -79,6 +79,14 @@ Run `python -m pytest tests/test_replay.py -q` from the repository root. The int
 
 For `POST /predict/batch`, send at least 61 chronological readings in `readings`. The first 60 form the history for the first score. For `POST /predict/single`, include the current sensor fields and the preceding 60 readings in `history`.
 
+## Electrical simulation benchmark
+
+Run `python benchmark_electrical.py` to train a separate candidate. It uses six generated recordings for training, two for threshold calibration and three for testing. Windows stay within each recording. The second evaluation uses the bundled electrical showcase. The script saves the model, scaler, probability threshold and metrics under `evaluation_plots/electrical_candidate/`. Running it again replaces those candidate files.
+
+Precision, recall and F1 count samples. Each contiguous labeled fault counts as detected if it contains any alarm. Diagnosis uses the most frequent alarm class within that interval. Repeated dashboard notifications can therefore describe a single event. These recordings measure simulated electrical behavior only.
+
+To try this candidate in PowerShell, set `$env:MODEL_PATH = "evaluation_plots/electrical_candidate"` before launching the API. Select `showcase_electrical_3min.csv`. To restore the default, run `Remove-Item Env:MODEL_PATH` and restart the API.
+
 ## Input features
 
 | Feature | Domain | Unit |

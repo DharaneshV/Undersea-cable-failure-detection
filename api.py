@@ -24,7 +24,10 @@ def _safe_remote_address(request: Request) -> str:
     """Rate-limit key function that handles TestClient (no real client socket)."""
     return (request.client.host if request.client else None) or "127.0.0.1"
 
-limiter = Limiter(key_func=_safe_remote_address, config_filename=None)
+limiter = Limiter(
+    key_func=_safe_remote_address,
+    config_filename=".env" if os.path.isfile(".env") else ".env.example",
+)
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s"
@@ -103,7 +106,7 @@ def get_detector():
         try:
             log.info("Lazy-loading model for inference...")
             det = CableFaultDetector()
-            det.load()
+            det.load(os.getenv("MODEL_PATH", "saved_model"))
             _detector = det
             log.info("Model loaded successfully.")
         except Exception as e:
@@ -173,14 +176,15 @@ def model_info():
     if not det:
         raise HTTPException(status_code=503, detail="Model not loaded")
         
+    electrical = det.electrical_only is True
     return {
         "model_type": "conv_transformer_ae",
         "version": "2.0",
-        "features": [name for name in FEATURES if name != "cable_distance_norm"],
+        "features": list(NORMAL_PROFILES) if electrical else [name for name in FEATURES if name != "cable_distance_norm"],
         "sequence_length": SEQ_LEN,
         "threshold": det.threshold,
         "roc_auc": None,
-        "dataset": None,
+        "dataset": "Simulated electrical recordings" if electrical else None,
         "architecture": "Conv1D + Transformer encoder with reconstruction and classification heads",
     }
 
@@ -193,6 +197,8 @@ async def predict_single(request: Request, reading: SinglePredictionRequest):
     det = get_detector()
     if not det:
         raise HTTPException(503, "Model not loaded")
+    if det.electrical_only is True and any(r.cable_domain_id for r in [*reading.history, reading]):
+        raise HTTPException(422, "This model supports electrical readings only")
     records = [item.model_dump() for item in reading.history]
     records.append(reading.model_dump(exclude={"history"}))
     result = await asyncio.to_thread(det.predict, pd.DataFrame(records))
@@ -225,6 +231,8 @@ async def predict_batch(request: Request, batch: BatchPredictionRequest):
     log.info(f"Batch prediction: {len(batch.readings)} readings, batch_id={batch.batch_id}")
     start_time = time.time()
     
+    if det.electrical_only is True and any(r.cable_domain_id for r in batch.readings):
+        raise HTTPException(422, "This model supports electrical readings only")
     readings_data = [r.dict() for r in batch.readings]
     df = pd.DataFrame(readings_data)
     df["timestamp"] = pd.date_range("now", periods=len(df), freq="100ms")
@@ -342,6 +350,11 @@ async def websocket_stream(websocket: WebSocket, dataset: str, speed: str = "2×
             await websocket.close()
             return
 
+        if getattr(det, "electrical_only", False) and "cable_domain_id" in df_full and df_full["cable_domain_id"].ne(0).any():
+            await websocket.send_json({"error": "This model supports electrical readings only"})
+            await websocket.close()
+            return
+
         # Run prediction in a separate thread to prevent blocking the async event loop
         result_full = await asyncio.to_thread(det.predict, df_full)
         thr = det.threshold
@@ -371,6 +384,7 @@ async def websocket_stream(websocket: WebSocket, dataset: str, speed: str = "2×
             dynamic_skip = len(result_full) // 1500
             frame_skip = max(frame_skip, dynamic_skip)
             
+        sensor_names = NORMAL_PROFILES if getattr(det, "electrical_only", False) else FEATURES[:-1]
         detected_faults = []
 
         # Stream the dataset once through
@@ -386,7 +400,7 @@ async def websocket_stream(websocket: WebSocket, dataset: str, speed: str = "2×
                 sev_label, sev_cls = severity_of(sc, thr)
                 
                 # Calculate XAI for this specific fault
-                feat_errs = {feat: float(row.get(f"err_{feat}", 0)) for feat in FEATURES if feat != "cable_distance_norm"}
+                feat_errs = {feat: float(row.get(f"err_{feat}", 0)) for feat in sensor_names}
                 tot_err = sum(feat_errs.values())
                 xai_text = " | ".join([f"{f.title()}: {v/tot_err*100:.0f}%" for f, v in sorted(feat_errs.items(), key=lambda x: x[1], reverse=True)[:2]]) if tot_err > 0 else "Unknown"
 
@@ -422,7 +436,7 @@ async def websocket_stream(websocket: WebSocket, dataset: str, speed: str = "2×
                         penalty = (smoothed_ratio - 1.0) * 35.0
                         hp = float(np.clip(100.0 - penalty, 0.0, 100.0))
 
-                feat_errs = {feat: float(row.get(f"err_{feat}", 0)) for feat in FEATURES if feat != "cable_distance_norm"}
+                feat_errs = {feat: float(row.get(f"err_{feat}", 0)) for feat in sensor_names}
                 tot_err = sum(feat_errs.values())
                 xai_text = " | ".join([f"{f.title()}: {v/tot_err*100:.0f}%" for f, v in sorted(feat_errs.items(), key=lambda x: x[1], reverse=True)[:2]]) if tot_err > 0 else "Unknown"
                 

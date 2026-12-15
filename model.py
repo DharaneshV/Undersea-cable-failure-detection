@@ -215,11 +215,14 @@ class CableFaultDetector:
         self.scaler = MinMaxScaler()
         self.model = None
         self.threshold = None
+        self.electrical_only = False
 
     def _scale(self, df: pd.DataFrame, fit: bool = False) -> np.ndarray:
         """Scale sensor features and append cable_domain one-hot channels."""
         # Retain checkpoint input width, with location metadata masked.
         values = df.assign(cable_distance_norm=0.0).reindex(columns=FEATURES).fillna(0.0)[FEATURES].values.astype(np.float32)
+        if self.electrical_only:
+            values[:, 4:] = 0.0
         if fit:
             scaled = self.scaler.fit_transform(values)
         else:
@@ -401,6 +404,7 @@ class CableFaultDetector:
     def save(self, path: str = "saved_model") -> None:
         os.makedirs(path, exist_ok=True)
         self.model.save(f"{path}/conv_transformer_multitask.keras")
+        self.scaler.electrical_only = self.electrical_only
         with open(f"{path}/scaler.pkl", "wb") as f: pickle.dump(self.scaler, f)
         with open(f"{path}/probability_threshold.pkl", "wb") as f: pickle.dump(self.threshold, f)
 
@@ -425,6 +429,7 @@ class CableFaultDetector:
         if os.path.exists(scaler_file):
             with open(scaler_file, "rb") as f: self.scaler = pickle.load(f)
             
+        self.electrical_only = getattr(self.scaler, "electrical_only", False)
         # Legacy threshold.pkl uses reconstruction error units.
         self.threshold = FAULT_THRESHOLD
         threshold_file = f"{load_path}/probability_threshold.pkl"
