@@ -51,7 +51,7 @@ function EmptyState() {
     <div className="empty-state">
       <div className="empty-icon">📡</div>
       <h3>System Idle</h3>
-      <p>Select a dataset and start the stream to begin monitoring.</p>
+      <p>Choose a live cable or a recording to begin.</p>
     </div>
   );
 }
@@ -78,33 +78,15 @@ function LiveClock() {
 
 
 /* ── CSV Export ──────────────────────────────────────────────────────────── */
-function exportCSV(faultLog) {
-  const headers = ['Timestamp', 'Fault type', 'Severity', 'Anomaly score', 'Distance (m)', 'Location source'];
-  const escapeField = field => {
-    const s = String(field ?? '');
-    return s.includes(',') || s.includes('"') || s.includes('\n')
-      ? '"' + s.replace(/"/g, '""') + '"'
-      : s;
-  };
-  const BOM = '\uFEFF'; // fixes Excel encoding on Windows
-  const rows = faultLog.map(f => [
-    f.timestamp ?? '', f.fault_type ?? '', f.severity ?? '',
-    f.anomaly_score ?? '', f.estimated_distance_m ?? '', f.location_source
-  ]);
-  const csv = BOM + [headers, ...rows].map(r => r.map(escapeField).join(',')).join('\n');
-  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `fault_log_${new Date().toISOString().slice(0, 10)}.csv`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+function exportCSV(faultLog, source) {
+  return exportReport(faultLog, source, 'csv');
 }
 
-/* ── PDF Export ──────────────────────────────────────────────────────────── */
-async function exportPDF(faultLog, datasetName) {
+function exportPDF(faultLog, source) {
+  return exportReport(faultLog, source, 'pdf');
+}
+
+async function exportReport(faultLog, datasetName, format) {
   try {
     const res = await fetch(`${API_BASE}/report/generate`, {
       method: 'POST',
@@ -112,16 +94,24 @@ async function exportPDF(faultLog, datasetName) {
       body: JSON.stringify({
         fault_log: faultLog,
         metadata: { selected_dataset: datasetName },
-        format: 'pdf'
+        format
       })
     });
+    if (!res.ok) throw new Error('Report generation failed');
     const { report_id } = await res.json();
     if (report_id) {
-      window.open(`${API_BASE}/report/download/${report_id}`, '_blank');
+      window.dispatchEvent(new Event('report-saved'));
+      const file = await fetch(API_BASE + '/report/download/' + report_id);
+      if (!file.ok) throw new Error('Report download failed');
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(await file.blob());
+      link.download = 'fault-log-' + report_id + '.' + format;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 10000);
     }
   } catch (err) {
-    console.error('Failed to generate PDF:', err);
-    alert('Failed to generate PDF report. Check server logs.');
+    console.error('Failed to generate report:', err);
+    alert('Failed to generate report. Check server logs.');
   }
 }
 
@@ -204,6 +194,33 @@ function ForensicAnalysisTab({ faultLog, datasetName, cableLength, onExport }) {
 }
 
 /* ── Fault History Tab (full page) ──────────────────────────────────────── */
+function SavedReports() {
+  const [reports, setReports] = useState([]);
+  useEffect(() => {
+    const refresh = () => fetch(API_BASE + '/reports')
+      .then(response => response.ok ? response.json() : [])
+      .then(setReports).catch(console.error);
+    refresh();
+    window.addEventListener('report-saved', refresh);
+    return () => window.removeEventListener('report-saved', refresh);
+  }, []);
+  if (!reports.length) return null;
+  return (
+    <section className="panel" style={{ marginTop: 16 }}>
+      <div className="panel-hdr"><div className="panel-hdr-left">Saved reports</div></div>
+      <div style={{ maxHeight: 280, overflowY: 'auto' }}>
+        {reports.map(report => (
+          <a key={report.id} className="fault-log-row" style={{ display: 'flex', justifyContent: 'space-between' }}
+            href={API_BASE + '/report/download/' + report.id} target="_blank" rel="noreferrer">
+            <span>{new Date(report.created).toLocaleString()}</span>
+            <span>{report.source}</span><strong>{report.format.toUpperCase()}</strong>
+          </a>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 function FaultHistoryTab({ faultLog, selectedDS }) {
   if (faultLog.length === 0) {
     return (
@@ -219,7 +236,7 @@ function FaultHistoryTab({ faultLog, selectedDS }) {
         <div className="panel-hdr-right" style={{ display: 'flex', gap: '8px' }}>
           <button
             className="export-btn"
-            onClick={() => exportCSV(faultLog)}
+            onClick={() => exportCSV(faultLog, selectedDS)}
             disabled={faultLog.length === 0}
           >
             <Download size={12} aria-hidden="true" /> CSV
@@ -235,7 +252,7 @@ function FaultHistoryTab({ faultLog, selectedDS }) {
         </div>
       </div>
       <div className="fault-log-header">
-        <span>Time</span><span>Type</span><span>Severity</span><span>Log (m)</span>
+        <span>Time</span><span>Type</span><span>Severity</span><span>{selectedDS.startsWith('live:') ? 'Status' : 'Log (m)'}</span>
       </div>
       <div style={{maxHeight: '600px', overflowY: 'auto'}}>
         {faultLog.map((f, idx) => {
@@ -247,7 +264,7 @@ function FaultHistoryTab({ faultLog, selectedDS }) {
               </span>
               <span className="log-type">{(f.fault_type ?? '').replace(/_/g, ' ')}</span>
               <span><span className={`sev-badge ${fs.cls}`}>{f.severity || fs.label}</span></span>
-              <span className="log-dist">{f.estimated_distance_m ?? 'Unknown'}</span>
+              <span className="log-dist">{f.status ?? f.estimated_distance_m ?? 'Unknown'}</span>
             </div>
           );
         })}
@@ -258,6 +275,7 @@ function FaultHistoryTab({ faultLog, selectedDS }) {
 
 /* ── Main App ────────────────────────────────────────────────────────────── */
 export default function App() {
+  const [cables, setCables] = useState([]);
   const [datasets,   setDatasets]   = useState([]);
   const [selectedDS, setSelectedDS] = useState('');
   const [speed,      setSpeed]      = useState('2×');
@@ -272,6 +290,23 @@ export default function App() {
   const [activeTab,  setActiveTab]  = useState('monitor');
 
   const wsRef = useRef(null);
+  const live = selectedDS.startsWith('live:');
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!live) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [live]);
+  const stale = live && latestData && now - Date.parse(latestData.timestamp) > 30000;
+  useEffect(() => {
+    const refresh = () => fetch(API_BASE + '/live')
+      .then(response => response.json())
+      .then(data => setCables(data.cables || []))
+      .catch(console.error);
+    refresh();
+    const interval = setInterval(refresh, 10000);
+    return () => clearInterval(interval);
+  }, []);
 
   /* ── Tab Bar Keyboard Navigation ─────────────────────────────────────── */
   useEffect(() => {
@@ -338,15 +373,24 @@ export default function App() {
     setToasts([]);
     setWsStatus('connecting');
 
-    const ws = new WebSocket(
-      API_BASE.replace(/^http/, 'ws') + '/ws/stream?' + new URLSearchParams({ dataset: selectedDS, speed })
-    );
-
-    ws.onopen = () => setWsStatus('live');
+    const path = live ? '/ws/live/' + selectedDS.slice(5)
+      : '/ws/stream?' + new URLSearchParams({ dataset: selectedDS, speed });
+    const ws = new WebSocket(API_BASE.replace(/^http/, 'ws') + path);
+    ws.onopen = () => {
+      if (wsRef.current === ws) setWsStatus('live');
+    };
 
     ws.onmessage = (event) => {
       if (wsRef.current !== ws) return;
       const data = JSON.parse(event.data);
+      if (data.snapshot) {
+        const { readings, incidents } = data.snapshot;
+        setDataBuffer(readings);
+        setLatestData(readings.at(-1) ?? null);
+        setPrevData(readings.at(-2) ?? null);
+        setFaultLog(incidents);
+        return;
+      }
       if (data.done || data.error) {
         setWsStatus(data.error ? 'error' : 'connected');
         ws.close();
@@ -361,6 +405,10 @@ export default function App() {
         return next.length > BUFFER_MAX ? next.slice(next.length - BUFFER_MAX) : next;
       });
 
+      if (data.closed_fault) {
+        const closed = data.closed_fault;
+        setFaultLog(prev => prev.map(f => f._idx === closed._idx ? closed : f));
+      }
       if (data.new_fault) {
         setFaultLog(prev => [data.new_fault, ...prev]);
         pushToast(data.new_fault);
@@ -371,15 +419,17 @@ export default function App() {
       }
     };
 
-    ws.onerror = () => setWsStatus('error');
+    ws.onerror = () => { if (wsRef.current === ws) setWsStatus('error'); };
     ws.onclose = () => {
+      if (wsRef.current !== ws) return;
       setWsStatus(prev => prev === 'live' ? 'connected' : prev);
     };
     wsRef.current = ws;
   };
 
   const stopStream = () => {
-    if (wsRef.current) wsRef.current.close();
+    wsRef.current?.close();
+    wsRef.current = null;
     setWsStatus('connected');
   };
 
@@ -416,7 +466,7 @@ export default function App() {
           </div>
           <div>
             <div className="header-title">Undersea Cable Monitor</div>
-            <div className="header-sub">Telemetry replay and fault analysis</div>
+            <div className="header-sub">Live monitoring and telemetry replay</div>
           </div>
         </div>
 
@@ -441,9 +491,14 @@ export default function App() {
                 setToasts([]);
               }}
             >
+              <optgroup label="Live monitoring">
+                {[...new Set(['cable-1', ...cables])].map(id =>
+                  <option key={id} value={'live:' + id}>Live / {id}</option>)}
+              </optgroup>
               {datasets.map(d => <option key={d} value={d}>{d}</option>)}
             </select>
             <select
+              hidden={live}
               id="speed-select"
               className="control-select"
               value={speed}
@@ -459,13 +514,13 @@ export default function App() {
               </button>
             ) : (
               <button id="start-btn" className="btn-primary" onClick={startStream}>
-                <Play size={12} aria-hidden="true" /> Start Stream
+                <Play size={12} aria-hidden="true" /> {live ? 'Monitor' : 'Start Stream'}
               </button>
             )}
             <button
               id="csv-export-btn"
               className="export-btn"
-              onClick={() => exportCSV(faultLog)}
+              onClick={() => exportCSV(faultLog, selectedDS)}
               disabled={faultLog.length === 0}
               title="Export fault log as CSV"
             >
@@ -486,17 +541,22 @@ export default function App() {
       </header>
 
       {/* ── Progress Bar + Samples Counter ─────────────────────────────── */}
-      {(isPlaying || progress.current > 0) && (
+      {!live && (isPlaying || progress.current > 0) && (
         <ProgressBar current={progress.current} total={progress.total} />
       )}
 
       {/* ── Stable Status Indicator ─────────────────────────────────────── */}
       <div className="status-indicator-panel glass-card">
         <div className="status-indicator-content">
-          <div className={`status-dot ${!latestData ? '' : latestData.is_fault ? 'red' : latestData.is_warning ? 'yellow' : 'green'}`} 
+          <div className={`status-dot ${!latestData || stale || latestData.warming_up ? '' : latestData.is_fault ? 'red' : latestData.is_warning ? 'yellow' : 'green'}`}
                style={{ width: 12, height: 12, display: 'inline-block', marginRight: '10px' }} />
           <span className="status-indicator-text" style={{ fontSize: '14px', fontWeight: '700', letterSpacing: '0.02em' }}>
-            {!latestData ? 'System Ready — Waiting for Stream' : latestData.is_fault ? 'Fault Active' : latestData.is_warning ? 'Warning: Degrading Signal' : 'Cable Operating Normally'}
+            {!latestData ? 'Waiting for readings'
+              : live && !isPlaying ? 'Monitoring paused'
+              : stale ? 'No recent telemetry'
+              : latestData.warming_up ? 'Collecting history / ' + latestData.warming_up + ' readings remaining'
+              : latestData.is_fault ? 'Fault Active'
+              : latestData.is_warning ? 'Warning: Degrading Signal' : 'Cable Operating Normally'}
           </span>
         </div>
         {latestData?.power_limit_dbm != null && (
@@ -593,7 +653,7 @@ export default function App() {
                     <div className="panel-hdr-right" style={{ display: 'flex', gap: '4px' }}>
                       <button
                         className="export-btn"
-                        onClick={() => exportCSV(faultLog)}
+                        onClick={() => exportCSV(faultLog, selectedDS)}
                         disabled={faultLog.length === 0}
                       >
                         <Download size={11} aria-hidden="true" /> CSV
@@ -653,7 +713,10 @@ export default function App() {
 
       {/* ── Fault History Tab ────────────────────────────────────────────── */}
       {activeTab === 'history' && (
-        <FaultHistoryTab faultLog={faultLog} selectedDS={selectedDS} />
+        <>
+          <FaultHistoryTab faultLog={faultLog} selectedDS={selectedDS} />
+          <SavedReports />
+        </>
       )}
 
       {/* ── Model Info Tab ───────────────────────────────────────────────── */}

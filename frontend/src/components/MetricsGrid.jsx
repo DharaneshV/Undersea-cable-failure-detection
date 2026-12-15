@@ -258,7 +258,13 @@ export default function MetricsGrid({ data, prevData }) {
 
   return (
     <div className="metrics-grid">
-      <HealthBar hp={data.health_pct ?? 100} />
+      {data.cable ? (
+        <div className="health-card">
+          <div className="health-label-top">Last reading (UTC)</div>
+          <strong>{data.timestamp.slice(11, 19)}</strong>
+          <div className="health-label-status">{data.timestamp.slice(0, 10)}</div>
+        </div>
+      ) : <HealthBar hp={data.health_pct ?? 100} />}
 
       {data.cable_domain_id === 1 ? (
         <>

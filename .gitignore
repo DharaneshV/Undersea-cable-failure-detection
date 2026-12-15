@@ -26,6 +26,7 @@ saved_model/*.pkl
 # ── Generated outputs ─────────────────────────────────────────
 evaluation_plots/
 generated_reports/
+monitor.sqlite3*
 /*.csv
 *.zip
 

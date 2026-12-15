@@ -73,6 +73,32 @@ docker compose down         # teardown
 
 ---
 
+## Continuous monitoring
+
+Run `docker compose up -d --build` for the API, dashboard and PostgreSQL. The database uses the named volume `cable_data`. The Compose password defaults to `local-cable` for local development. Set `POSTGRES_PASSWORD` before the first start to choose another URL-safe password. A standalone API defaults to `monitor.sqlite3`. Set `DATABASE_URL` to a SQLAlchemy URL such as `postgresql+psycopg://user:password@host/cable` to connect it to PostgreSQL. Tables are created on first use.
+
+Select **Live / cable-1** and click **Monitor**. The dashboard discovers other cable IDs within ten seconds of their first reading. The API records data even when the dashboard is closed. Reconnecting restores the latest 200 readings and up to 200 incidents. **Fault History** also lists the 100 most recent archived reports across sources.
+
+To collect from an OPC UA server, install the Python dependencies on the collector host. Replace the example endpoint and node IDs with ones from your server. This example uses PowerShell.
+
+```powershell
+.\venv\Scripts\python.exe opcua_bridge.py --endpoint opc.tcp://localhost:4840 --cable cable-1 --interval 1 --node 'voltage=ns=2;s=Voltage' --node 'current=ns=2;s=Current' --node 'temperature=ns=2;s=Temperature' --node 'vibration=ns=2;s=Vibration'
+```
+
+The bridge polls the mapped nodes, stamps the readings in UTC and retries connection failures. Use `--api` for a remote API and `--domain 1` with additional optical node mappings for optical readings. The live path uses the configured neural model. The power rule applies only to the two recorded optical testbed datasets. The bridge assumes anonymous OPC UA access on a trusted network.
+
+Other producers can POST JSON directly to `/live/{cable}/readings` with a timezone-aware timestamp. Use a unique cable ID of up to 64 letters, digits, underscores or hyphens. Example payload
+
+```json
+{"timestamp":"2026-12-15T10:00:00Z","voltage":220,"current":5,"temperature":18,"vibration":0.02}
+```
+
+Send samples in timestamp order. Repeating an identical request returns its stored result. Conflicting or late readings return HTTP 409. The first 60 readings form the model history. A gap longer than 30 seconds or a change of domain starts a fresh window. Choose a polling interval below 30 seconds and match the model's training cadence where possible.
+
+- `GET /live` lists cables. `GET /live/{cable}/history?limit=200&before=500` returns readings and incidents with sequence numbers below 500. Omit `before` for the latest page.
+- `WS /ws/live/{cable}` sends a snapshot followed by new frames and incident changes. The server checks for updates every 250 ms.
+- `GET /reports` lists archived reports. `GET /report/download/{report_id}` retrieves the stored PDF or CSV.
+
 ## Verify a replay
 
 Run `python -m pytest tests/test_replay.py -q` from the repository root. The integration test loads the bundled checkpoint and compares REST and WebSocket scores using `showcase_electrical_3min.csv`. Select this file in the dashboard to replay the full example. Set `VITE_API_URL` before starting or building Vite when the API is hosted elsewhere.

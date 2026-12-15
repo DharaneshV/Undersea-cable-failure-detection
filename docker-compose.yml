@@ -1,6 +1,23 @@
 services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: cable
+      POSTGRES_DB: cable
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-cable}
+    volumes:
+      - cable_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cable -d cable"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
   api:
     build: .
+    depends_on:
+      db:
+        condition: service_healthy
     ports:
       - "8000:8000"
     volumes:
@@ -10,6 +27,7 @@ services:
     environment:
       - PYTHONUNBUFFERED=1
       - TF_CPP_MIN_LOG_LEVEL=2
+      - DATABASE_URL=postgresql+psycopg://cable:${POSTGRES_PASSWORD:-local-cable}@db/cable
     command: uvicorn api:app --host 0.0.0.0 --port 8000
 
   frontend:
@@ -32,3 +50,6 @@ services:
     command: python model.py
     profiles:
       - debug
+
+volumes:
+  cable_data:

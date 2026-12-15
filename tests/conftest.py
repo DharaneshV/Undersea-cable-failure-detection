@@ -16,6 +16,11 @@ from simulator import generate_dataset
 from utils import make_sequences
 
 
+@pytest.fixture(autouse=True)
+def isolated_database(monkeypatch, tmp_path):
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}/test.db")
+
+
 @pytest.fixture
 def normal_df():
     """Generate a normal (no fault) dataset."""

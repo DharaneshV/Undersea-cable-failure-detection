@@ -9,6 +9,8 @@ __pycache__
 dist
 build
 .env
+monitor.sqlite3*
+generated_reports/
 .venv
 venv/
 ENV/

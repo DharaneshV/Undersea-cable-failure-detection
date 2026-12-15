@@ -7,20 +7,22 @@ import time
 import numpy as np
 import pandas as pd
 from contextlib import asynccontextmanager
-from functools import wraps
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Request
+from datetime import datetime, timezone
+from pathlib import Path
+from threading import Lock
+from typing import Annotated
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Request, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
 from slowapi import Limiter, _rate_limit_exceeded_handler
-from pydantic import BaseModel, Field, validator
+from pydantic import AwareDatetime, BaseModel, Field, validator
+from sqlalchemy import select
+from monitoring import after, database, ingest, live_history, reports, samples
 from model import CableFaultDetector
 from config import SEQ_LEN, FEATURES, NORMAL_PROFILES
 from utils import ema
 from incidents import IncidentTracker
 from optical import PHASE_START, optical_trace, power_replay
 from reports import ReportGenerator
-
-# In-memory storage for report links (for session duration)
-REPORTS_DB = {}
 
 def _safe_remote_address(request: Request) -> str:
     """Rate-limit key function that handles TestClient (no real client socket)."""
@@ -101,8 +103,16 @@ class BatchPredictionRequest(BaseModel):
 
 # Lazy-load model helper
 _detector = None
+_model_lock = Lock()
 
 def get_detector():
+    if _detector is not None:
+        return _detector
+    with _model_lock:
+        return _load_detector()
+
+
+def _load_detector():
     global _detector
     if _detector is None:
         try:
@@ -271,13 +281,68 @@ async def predict_batch(request: Request, batch: BatchPredictionRequest):
     }
 
 
+CableId = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")]
+
+
+class LiveReading(SensorReading):
+    timestamp: AwareDatetime
+
+
+@app.get("/live")
+def live_sources():
+    with database().connect() as conn:
+        return {"cables": list(conn.scalars(select(samples.c.cable).distinct().order_by(samples.c.cable)))}
+
+
+@app.post("/live/{cable}/readings")
+def receive_reading(cable: CableId, reading: LiveReading):
+    detector = get_detector()
+    if not detector:
+        raise HTTPException(503, "Model unavailable")
+    if detector.electrical_only and reading.cable_domain_id:
+        raise HTTPException(422, "This model supports electrical readings only")
+    try:
+        return ingest(cable, reading.timestamp, reading.model_dump(exclude={"timestamp"}),
+                      detector, severity_of)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.get("/live/{cable}/history")
+def history(cable: CableId, limit: int = Query(200, ge=1, le=1000), before: int | None = None):
+    return live_history(cable, limit, before)
+
+
+@app.websocket("/ws/live/{cable}")
+async def subscribe(websocket: WebSocket, cable: CableId):
+    await websocket.accept()
+    try:
+        snapshot = await asyncio.to_thread(live_history, cable)
+        await websocket.send_json({"snapshot": snapshot})
+        cursor = snapshot["readings"][-1]["index"] if snapshot["readings"] else 0
+        while True:
+            frames = await asyncio.to_thread(after, cable, cursor)
+            for frame in frames:
+                await websocket.send_json(frame)
+                cursor = frame["index"]
+            if len(frames) < 200:
+                try:
+                    message = await asyncio.wait_for(websocket.receive(), timeout=0.25)
+                    if message["type"] == "websocket.disconnect":
+                        return
+                except asyncio.TimeoutError:
+                    continue
+    except WebSocketDisconnect:
+        return
+
+
 class ReportRequest(BaseModel):
     fault_log: list
     metadata: dict = {}
     format: str = "pdf"  # "pdf" or "csv"
 
 @app.post("/report/generate")
-async def generate_report(request: ReportRequest):
+def generate_report(request: ReportRequest):
     """Generate a forensic report on the server and return a download ID."""
     import uuid
     report_id = str(uuid.uuid4())
@@ -296,6 +361,8 @@ async def generate_report(request: ReportRequest):
         **request.metadata
     }
 
+    if str(full_meta["source"]).startswith("live:"):
+        full_meta["deployment_id"] = "Continuous monitoring"
     if full_meta["source"] in PHASE_START:
         full_meta.update(model_version="Optical power rule", threshold=0.5)
     try:
@@ -304,26 +371,34 @@ async def generate_report(request: ReportRequest):
         else:
             ReportGenerator.generate_csv(request.fault_log, file_path)
         
-        REPORTS_DB[report_id] = file_path
+        with database().begin() as conn:
+            conn.execute(reports.insert().values(
+                id=report_id, source=str(full_meta["source"]), format=ext,
+                created=datetime.now(timezone.utc).isoformat(), content=Path(file_path).read_bytes()
+            ))
         return {"report_id": report_id, "format": request.format}
     except Exception as e:
         log.error(f"Failed to generate report: {e}")
         raise HTTPException(status_code=500, detail=f"Report generation failed: {str(e)}")
 
+@app.get("/reports")
+def report_history(limit: int = Query(100, ge=1, le=500)):
+    query = select(reports.c.id, reports.c.created, reports.c.source, reports.c.format)
+    with database().connect() as conn:
+        return list(conn.execute(query.order_by(reports.c.created.desc()).limit(limit)).mappings())
+
+
 @app.get("/report/download/{report_id}")
-async def download_report(report_id: str):
+def download_report(report_id: str):
     """Download a previously generated report."""
-    from fastapi.responses import FileResponse
-    file_path = REPORTS_DB.get(report_id)
-    if not file_path or not os.path.exists(file_path):
+    with database().connect() as conn:
+        report = conn.execute(select(reports).where(reports.c.id == report_id)).first()
+    if not report:
         raise HTTPException(status_code=404, detail="Report not found or expired")
-    
-    filename = os.path.basename(file_path)
-    if file_path.endswith('.pdf'):
-        headers = {"Content-Disposition": f"inline; filename={filename}"}
-        return FileResponse(path=file_path, media_type='application/pdf', headers=headers)
-    else:
-        return FileResponse(path=file_path, filename=filename, media_type='application/octet-stream')
+    pdf = report.format == "pdf"
+    disposition = "inline" if pdf else "attachment"
+    return Response(report.content, media_type="application/pdf" if pdf else "text/csv",
+                    headers={"Content-Disposition": f"{disposition}; filename=report_{report.id}.{report.format}"})
 
 @app.websocket("/ws/stream")
 async def websocket_stream(websocket: WebSocket, dataset: str, speed: str = "2×"):
