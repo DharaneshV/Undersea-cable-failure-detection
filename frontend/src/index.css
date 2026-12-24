@@ -1,37 +1,37 @@
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:ital,wght@0,400;0,700;1,400&display=swap');
 
-/* ── Light-Theme Design Tokens ───────────────────────────────────────────── */
+/* ── Premium Professional Light Theme ───────────────────────────────────────────── */
 :root {
   /* Palette */
-  --abyss:      #f8fafc;      /* page bg */
+  --abyss:      #fafafa;      /* page bg */
   --deep:       #ffffff;      /* card bg */
-  --depth-2:    #f1f5f9;      /* elevated surface */
-  --depth-3:    #e2e8f0;      /* borders/hover */
+  --depth-2:    #f5f5f5;      /* elevated surface */
+  --depth-3:    #eaeaea;      /* borders/hover */
 
   /* Primary accents */
-  --bio:        #0ea5e9;      /* primary accent */
-  --ocean:      #6366f1;      /* secondary accent */
-  --current:    #0084ff;      
-  --warn:       #ffab40;      
-  --danger:     #ff4d6d;      
-  --blight:     #a855f7;      
+  --bio:        #0070f3;      /* Vercel blue */
+  --ocean:      #111111;      /* sleek dark */
+  --current:    #0070f3;
+  --warn:       #f5a623;
+  --danger:     #ee0000;
+  --blight:     #7928ca;
 
   /* Text */
-  --txt:        #1e293b;      /* primary text */
-  --txt-sec:    #475569;      /* secondary text */
-  --txt-muted:  #64748b;      /* muted / labels */
+  --txt:        #111111;      /* primary text */
+  --txt-sec:    #666666;      /* secondary text */
+  --txt-muted:  #888888;      /* muted / labels */
 
   /* Semantic */
   --accent-cyan:   var(--bio);
   --accent-red:    var(--danger);
-  --accent-green:  var(--bio);
+  --accent-green:  #0070f3;
   --accent-orange: var(--warn);
   --accent-blue:   var(--ocean);
   --accent-purple: var(--blight);
 
-  --glass-bg:           rgba(255, 255, 255, 0.85);
-  --glass-border:       rgba(15, 23, 42, 0.08);
-  --glass-border-bright:rgba(15, 23, 42, 0.16);
+  --glass-bg:           #ffffff;
+  --glass-border:       #eaeaea;
+  --glass-border-bright:#cccccc;
 
   --surface:   var(--abyss);
   --surface-2: var(--deep);
@@ -44,16 +44,16 @@
   --mono: 'JetBrains Mono', ui-monospace, monospace;
   --sans: 'Inter', system-ui, sans-serif;
 
-  --radius-xl: 20px;
-  --radius-lg: 16px;
-  --radius-md: 12px;
-  --radius-sm: 8px;
+  --radius-xl: 12px;
+  --radius-lg: 8px;
+  --radius-md: 6px;
+  --radius-sm: 4px;
 
-  --shadow-card:       0 4px 6px -1px rgba(0,0,0,0.05), 0 10px 15px -3px rgba(0,0,0,0.02), inset 0 1px 0 rgba(255,255,255,0.7);
-  --shadow-card-hover: 0 10px 15px -3px rgba(0,0,0,0.08), 0 20px 25px -5px rgba(0,0,0,0.04), inset 0 1px 0 rgba(255,255,255,1);
-  --shadow-glow-bio:   0 4px 6px -1px rgba(14,165,233,0.1), 0 10px 15px -3px rgba(14,165,233,0.05);
-  --shadow-glow-ocean: 0 4px 6px -1px rgba(99,102,241,0.1), 0 10px 15px -3px rgba(99,102,241,0.05);
-  --shadow-glow-red:   0 4px 6px -1px rgba(255,77,109,0.1), 0 10px 15px -3px rgba(255,77,109,0.05);
+  --shadow-card:       0 2px 8px rgba(0,0,0,0.04), 0 1px 2px rgba(0,0,0,0.02);
+  --shadow-card-hover: 0 4px 16px rgba(0,0,0,0.08), 0 2px 4px rgba(0,0,0,0.04);
+  --shadow-glow-bio:   0 2px 8px rgba(0,112,243,0.1);
+  --shadow-glow-ocean: 0 2px 8px rgba(17,17,17,0.1);
+  --shadow-glow-red:   0 2px 8px rgba(238,0,0,0.1);
 }
 
 /* ── Reset ──────────────────────────────────────────────────────────────── */
@@ -64,11 +64,6 @@ html { scroll-behavior: smooth; }
 body {
   font-family: var(--sans);
   background: var(--abyss);
-  background-image: 
-    radial-gradient(at 0% 0%, rgba(14, 165, 233, 0.05) 0px, transparent 50%),
-    radial-gradient(at 100% 0%, rgba(99, 102, 241, 0.05) 0px, transparent 50%),
-    radial-gradient(at 100% 100%, rgba(14, 165, 233, 0.05) 0px, transparent 50%),
-    radial-gradient(at 0% 100%, rgba(99, 102, 241, 0.05) 0px, transparent 50%);
   color: var(--txt);
   min-height: 100vh;
   -webkit-font-smoothing: antialiased;
@@ -82,15 +77,13 @@ body {
   padding: 20px 24px;
 }
 
-/* ── Glass Card ─────────────────────────────────────────────────────────── */
+/* ── Panel Card ─────────────────────────────────────────────────────────── */
 .glass-card {
   background: var(--glass-bg);
   border: 1px solid var(--glass-border);
   border-radius: var(--radius-lg);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
   box-shadow: var(--shadow-card);
-  transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.3s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.3s ease;
+  transition: transform 0.2s, box-shadow 0.2s, border-color 0.2s ease;
 }
 .glass-card:hover {
   border-color: var(--glass-border-bright);
@@ -496,8 +489,21 @@ body {
   display: grid;
   grid-template-columns: 3fr 1fr;
   gap: 18px;
+  align-items: stretch;
 }
-.left-col, .right-col { display: flex; flex-direction: column; gap: 18px; }
+.left-col {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-height: 0;
+}
+.right-col {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  height: 0;
+  min-height: 100%;
+}
 
 /* ── Panels ──────────────────────────────────────────────────────────────── */
 .panel {
@@ -506,9 +512,10 @@ body {
   border-radius: var(--radius-lg);
   padding: 18px 20px;
   box-shadow: var(--shadow-card);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
-  transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.3s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.3s ease;
+  transition: transform 0.2s, box-shadow 0.2s, border-color 0.2s ease;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
 }
 .panel:hover {
   transform: translateY(-2px);

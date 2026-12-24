@@ -42,16 +42,16 @@ HOW TO RUN:
   pip install asyncua
 
   # Stream 200 samples live to CSV (takes ~3-4 min at 1 Hz):
-  python fetch_opcua_live.py --samples 200
+  python tools/fetch_opcua_live.py --samples 200
 
   # Continuous streaming (Ctrl+C to stop):
-  python fetch_opcua_live.py --continuous
+  python tools/fetch_opcua_live.py --continuous
 
   # Use fallback Prosys server instead of OWS:
-  python fetch_opcua_live.py --server prosys
+  python tools/fetch_opcua_live.py --server prosys
 
   # Offline mode (generate realistic data, no OPC-UA connection needed):
-  python fetch_opcua_live.py --offline --samples 500
+  python tools/fetch_opcua_live.py --offline --samples 500
 """
 
 import argparse

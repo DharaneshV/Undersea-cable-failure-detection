@@ -8,6 +8,13 @@ pnpm-debug.log*
 lerna-debug.log*
 
 node_modules
+# Local copies of the original Vite scaffold
+/README.md
+/public/icons.svg
+/public/favicon.svg
+/src/assets/hero.png
+/src/assets/react.svg
+/src/assets/vite.svg
 dist
 dist-ssr
 *.local

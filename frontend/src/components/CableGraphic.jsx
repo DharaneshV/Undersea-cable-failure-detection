@@ -1,321 +1,349 @@
-import React, { useMemo, useRef } from "react";
-import * as THREE from "three";
-import { Canvas, useFrame } from "@react-three/fiber";
-import { OrbitControls, Html, Text, Sparkles } from "@react-three/drei";
+﻿import { memo, useLayoutEffect, useMemo, useRef } from 'react';
+import * as THREE from 'three';
+import { Canvas, useFrame, useThree } from '@react-three/fiber';
+import { OrbitControls, Sparkles } from '@react-three/drei';
+import { Minus, Plus, Scan } from 'lucide-react';
+import './CableGraphic.css';
 
-// --- Configuration ---
-const CABLE_COLOR = "#ffb703";
-const PULSE_COLOR = "#00e5ff";
-const FAULT_COLOR = "#ff3030";
-const WORLD_SCALE = 40; // Total world units for the scene width
+const up = new THREE.Vector3(0, 1, 0);
+const distance = new Intl.NumberFormat('en-US', { maximumFractionDigits: 3 });
 
-// --- Cable Curve Generator ---
-function createCableCurve() {
-  const points = [
-    new THREE.Vector3(-20, 0.15, 0),
-    new THREE.Vector3(-15, -0.5, -1.5),
-    new THREE.Vector3(-10, -1.5, 1.4),
-    new THREE.Vector3(-5, -2.5, -1.2),
-    new THREE.Vector3(0, -2.0, 1.8),
-    new THREE.Vector3(5, -3.5, -1.3),
-    new THREE.Vector3(10, -2.5, 1.5),
-    new THREE.Vector3(15, -1.0, -0.8),
-    new THREE.Vector3(20, 0.1, 0),
-  ];
-  return new THREE.CatmullRomCurve3(points, false, "catmullrom", 0.5);
+function formatDistance(metres) {
+  return metres >= 1000 ? distance.format(metres / 1000) + ' km' : distance.format(metres) + ' m';
 }
 
-const curve = createCableCurve();
-const cableStart = curve.getPointAt(0);
-const cableEnd = curve.getPointAt(1);
+// Compress the range from short test cables to ocean crossings in one overview.
+function displaySpan(metres) {
+  if (!metres) return 25;
+  return THREE.MathUtils.clamp(15 + 4.6 * Math.log10(1 + metres / 300), 15, 36);
+}
 
-// --- Cable Geometry ---
-function Cable() {
-  const geometry = useMemo(() => new THREE.TubeGeometry(curve, 300, 0.12, 12, false), []);
+const FLOOR = -3.25;
+const initialView = [0, 18, 36];
+const initialAngle = Math.atan2(initialView[2], initialView[1]);
+
+function lightFalloff() {
+  const pixels = new Uint8Array(64 * 64 * 4);
+  for (let i = 0; i < 64 * 64; i++) {
+    const radius = Math.hypot(i % 64 - 31.5, Math.floor(i / 64) - 31.5) / 32;
+    pixels.set([255, 255, 255, 255 * Math.max(0, 1 - radius) ** 3], i * 4);
+  }
+  const map = new THREE.DataTexture(pixels, 64, 64);
+  map.magFilter = THREE.LinearFilter;
+  map.needsUpdate = true;
+  return map;
+}
+
+const haloMap = lightFalloff();
+
+// Keep the cable in the sandy channel, with a gentle bend into each socket.
+function createRoute(span) {
+  const points = [];
+  for (let i = 0; i <= 72; i++) {
+    const t = i / 72;
+    const x = (t - 0.5) * span;
+    const bend = 2.2 * Math.sin(3 * Math.PI * t) - 1.9 * Math.sin(2 * Math.PI * t);
+    const fromEnd = Math.min(t, 1 - t) * span;
+    const z = bend * span / 30 * THREE.MathUtils.smootherstep(fromEnd, 1.3, span * 0.24 + 1.1);
+    const lift = 1 - THREE.MathUtils.smoothstep(fromEnd, 1.5, 4.6);
+    const height = 0.32 + lift * 0.43;
+    points.push(new THREE.Vector3(x, FLOOR + height, z));
+  }
+  return new THREE.CatmullRomCurve3(points);
+}
+
+function Halo({ color, size, position }) {
   return (
-    <mesh geometry={geometry}>
-      <meshStandardMaterial color={CABLE_COLOR} roughness={0.45} metalness={0.25} emissive={CABLE_COLOR} emissiveIntensity={0.12} />
-    </mesh>
+    <sprite position={position} scale={[size, size, 1]}>
+      <spriteMaterial color={color} map={haloMap} transparent toneMapped={false}
+        depthWrite={false} blending={THREE.AdditiveBlending} />
+    </sprite>
   );
 }
 
-// --- Cable Supports ---
-function CableSupports() {
-  const supports = useMemo(() => {
-    const result = [];
-    const count = 8;
-    for (let i = 1; i < count; i++) {
-      const t = i / count;
-      result.push({
-        position: curve.getPointAt(t),
-        rotation: curve.getTangentAt(t),
-      });
-    }
-    return result;
-  }, []);
-
+function Terminal({ position, direction }) {
   return (
-    <group>
-      {supports.map((support, index) => {
-        // Create quaternion to align support base
-        const quaternion = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), support.rotation);
-        const euler = new THREE.Euler().setFromQuaternion(quaternion);
-
-        return (
-          <group key={index} position={support.position} rotation={euler}>
-            {/* Left base */}
-            <mesh position={[-0.25, -0.2, 0]}>
-              <boxGeometry args={[0.3, 0.4, 0.4]} />
-              <meshStandardMaterial color="#202b35" metalness={0.8} roughness={0.35} />
-            </mesh>
-            {/* Right base */}
-            <mesh position={[0.25, -0.2, 0]}>
-              <boxGeometry args={[0.3, 0.4, 0.4]} />
-              <meshStandardMaterial color="#202b35" metalness={0.8} roughness={0.35} />
-            </mesh>
-            {/* Support beam */}
-            <mesh position={[0, -0.05, 0]}>
-              <boxGeometry args={[0.6, 0.1, 0.15]} />
-              <meshStandardMaterial color="#7b8794" metalness={0.8} roughness={0.3} />
-            </mesh>
-          </group>
-        );
-      })}
+    <group position={position} rotation={[0, direction === 1 ? 0 : Math.PI, 0]}>
+      <mesh position={[0, -0.74, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+        <planeGeometry args={[7, 7]} />
+        <meshBasicMaterial map={haloMap} transparent depthWrite={false} color="#001023" />
+      </mesh>
+      <mesh position={[0, -0.57, 0]} castShadow>
+        <cylinderGeometry args={[1.21, 1.42, 0.38, 12]} />
+        <meshStandardMaterial color="#233340" metalness={0.4} />
+      </mesh>
+      <mesh position={[0, -0.3, 0]} castShadow>
+        <cylinderGeometry args={[1.18, 1.23, 0.2, 48]} />
+        <meshStandardMaterial color="#a0baca" metalness={0.38} />
+      </mesh>
+      <mesh position={[0, 0.19, 0]} castShadow>
+        <cylinderGeometry args={[0.94, 0.96, 0.8, 48]} />
+        <meshStandardMaterial color="#193447" metalness={0.35} roughness={0.35} />
+      </mesh>
+      <mesh position={[0, 0.36, 0]}>
+        <cylinderGeometry args={[0.98, 0.98, 0.12, 48]} />
+        <meshBasicMaterial color="#52fbff" toneMapped={false} />
+      </mesh>
+      <mesh position={[0, 0.69, 0]} castShadow>
+        <cylinderGeometry args={[0.83, 1.03, 0.29, 48]} />
+        <meshStandardMaterial color="#d1e3e9" metalness={0.33} roughness={0.3} />
+      </mesh>
+      <mesh position={[0, 0.86, 0]}>
+        <cylinderGeometry args={[0.66, 0.71, 0.08, 40]} />
+        <meshStandardMaterial color="#162c3c" />
+      </mesh>
+      <mesh position={[0, 0.9, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+        <torusGeometry args={[0.51, 0.047, 8, 40]} />
+        <meshBasicMaterial color="#9cffff" toneMapped={false} />
+      </mesh>
+      <mesh position={[0, 0.94, 0]}>
+        <sphereGeometry args={[0.29, 24, 12, 0, Math.PI * 2, 0, Math.PI / 2]} />
+        <meshBasicMaterial color="#dfffff" />
+      </mesh>
+      <mesh position={[1.13, 0, 0]} rotation={[0, 0, Math.PI / 2]} castShadow>
+        <cylinderGeometry args={[0.39, 0.28, 0.88, 24]} />
+        <meshStandardMaterial color="#7196ab" metalness={0.5} />
+      </mesh>
+      <mesh position={[1.51, 0, 0]} rotation={[0, 0, Math.PI / 2]} castShadow>
+        <cylinderGeometry args={[0.32, 0.32, 0.18, 24]} />
+        <meshStandardMaterial color="#142c39" />
+      </mesh>
+      <Halo size={3.8} position={[0, 1.29, 0.12]} color="#00efff" />
+      <Halo size={3} position={[0, 0.36, direction * 0.99]} color="#18deff" />
     </group>
   );
 }
 
-// --- Distance Markers ---
-function DistanceMarkers({ cableLengthKm }) {
-  const markers = useMemo(() => {
-    const result = [];
-    const interval = Math.max(100, Math.floor(cableLengthKm / 5)); // e.g. every 500km
-    for (let km = interval; km < cableLengthKm; km += interval) {
-      const t = km / cableLengthKm;
-      result.push({ km, position: curve.getPointAt(t) });
-    }
-    return result;
-  }, [cableLengthKm]);
-
+function Coupling({ curve, fraction }) {
+  const rotation = new THREE.Quaternion().setFromUnitVectors(up, curve.getTangentAt(fraction));
   return (
-    <group>
-      {markers.map((marker) => (
-        <group key={marker.km} position={marker.position}>
-          <mesh position={[0, 0.6, 0]}>
-            <cylinderGeometry args={[0.02, 0.02, 1.2, 8]} />
-            <meshBasicMaterial color="#ffffff" transparent opacity={0.5} />
-          </mesh>
-          <Text position={[0, 1.3, 0]} fontSize={0.3} color="#bbddff" anchorX="center" outlineWidth={0.02} outlineColor="#000">
-            {marker.km.toFixed(0)} km
-          </Text>
-        </group>
-      ))}
-    </group>
-  );
-}
-
-// --- Data Pulse ---
-function DataPulse({ speed = 0.08, offset = 0 }) {
-  const ref = useRef();
-  useFrame((state) => {
-    const time = state.clock.elapsedTime;
-    const t = (time * speed + offset) % 1;
-    if (ref.current) {
-      ref.current.position.copy(curve.getPointAt(t));
-      ref.current.scale.setScalar(1 + Math.sin(time * 8) * 0.2);
-    }
-  });
-
-  return (
-    <mesh ref={ref}>
-      <sphereGeometry args={[0.18, 20, 20]} />
-      <meshStandardMaterial color={PULSE_COLOR} emissive={PULSE_COLOR} emissiveIntensity={4} toneMapped={false} />
-      <pointLight color={PULSE_COLOR} intensity={1} distance={3} />
-    </mesh>
-  );
-}
-
-// --- Fault Marker ---
-function FaultMarker({ faultDistanceKm, cableLengthKm, faultType }) {
-  const markerRef = useRef();
-  const t = Math.min(Math.max(faultDistanceKm / cableLengthKm, 0), 1);
-  const position = curve.getPointAt(t);
-
-  useFrame((state) => {
-    if (!markerRef.current) return;
-    const time = state.clock.elapsedTime;
-    markerRef.current.rotation.z = time * 1.5;
-    markerRef.current.scale.setScalar(1 + Math.sin(time * 5) * 0.12);
-  });
-
-  return (
-    <group position={position}>
-      <mesh ref={markerRef}>
-        <torusGeometry args={[0.4, 0.08, 16, 48]} />
-        <meshStandardMaterial color={FAULT_COLOR} emissive={FAULT_COLOR} emissiveIntensity={5} toneMapped={false} />
+    <group position={curve.getPointAt(fraction)} quaternion={rotation}>
+      <mesh castShadow>
+        <cylinderGeometry args={[0.27, 0.27, 1.18, 24]} />
+        <meshStandardMaterial color="#283844" metalness={0.45} roughness={0.28} />
       </mesh>
-      <pointLight color={FAULT_COLOR} intensity={4} distance={6} />
-      <Html position={[0, 1.5, 0]} center distanceFactor={10} zIndexRange={[100, 0]}>
-        <div style={{
-          width: "210px", padding: "14px 16px", background: "rgba(10, 15, 25, 0.95)",
-          border: "1px solid #ff3030", borderRadius: "10px", color: "white",
-          fontFamily: "Inter, Arial", boxShadow: "0 0 20px rgba(255,48,48,0.3)",
-        }}>
-          <div style={{ color: "#ff4040", fontWeight: 700, fontSize: "12px", marginBottom: "8px", letterSpacing: "1px" }}>
-            ⚠ FAULT DETECTED
-          </div>
-          <div style={{ fontSize: "13px", marginBottom: "5px" }}>
-            Type: <strong>{faultType}</strong>
-          </div>
-          <div style={{ fontSize: "13px" }}>
-            Fault log: <strong>{faultDistanceKm.toFixed(1)} km</strong>
-          </div>
-        </div>
-      </Html>
-    </group>
-  );
-}
-
-// --- Landing Station ---
-function LandingStation({ position, label }) {
-  return (
-    <group position={position}>
-      {/* Foundation */}
-      <mesh position={[0, -0.2, 0]}>
-        <boxGeometry args={[3, 0.4, 2.5]} />
-        <meshStandardMaterial color="#475569" metalness={0.7} roughness={0.4} />
+      <mesh castShadow>
+        <cylinderGeometry args={[0.3, 0.3, 0.62, 24]} />
+        <meshStandardMaterial color="#a5bfce" metalness={0.36} roughness={0.23} />
       </mesh>
-      {/* Building */}
-      <mesh position={[0, 0.9, 0]}>
-        <boxGeometry args={[2, 1.8, 1.5]} />
-        <meshStandardMaterial color="#dbeafe" metalness={0.25} roughness={0.4} />
-      </mesh>
-      {/* Glowing Window */}
-      <mesh position={[0, 1.0, 0.76]}>
-        <boxGeometry args={[1.5, 0.8, 0.05]} />
-        <meshStandardMaterial color="#0ea5e9" emissive="#00d9ff" emissiveIntensity={2} toneMapped={false} />
-      </mesh>
-      {/* Antenna */}
-      <mesh position={[0, 2.8, 0]}>
-        <cylinderGeometry args={[0.04, 0.04, 2, 8]} />
-        <meshStandardMaterial color="#94a3b8" metalness={0.9} />
-      </mesh>
-      <mesh position={[0, 3.8, 0]}>
-        <sphereGeometry args={[0.15, 16, 16]} />
-        <meshStandardMaterial color="#00e5ff" emissive="#00e5ff" emissiveIntensity={5} />
-      </mesh>
-      {/* Label */}
-      <Html position={[0, 4.5, 0]} center>
-        <div style={{
-          padding: "10px 16px", background: "rgba(5, 15, 25, 0.9)",
-          border: "1px solid rgba(0,229,255,0.4)", borderRadius: "8px",
-          color: "white", fontFamily: "Inter, Arial", minWidth: "130px", textAlign: "center"
-        }}>
-          <strong>{label}</strong>
-          <div style={{ color: "#00e5a0", fontSize: "11px", marginTop: "4px" }}>● ONLINE</div>
-        </div>
-      </Html>
-    </group>
-  );
-}
-
-// --- Seabed Terrain ---
-function Seabed() {
-  const rocks = useMemo(() => {
-    const result = [];
-    let seed = 42;
-    function random() {
-      seed = (seed * 16807) % 2147483647;
-      return seed / 2147483647;
-    }
-    for (let i = 0; i < 150; i++) {
-      result.push({
-        x: (random() - 0.5) * 50,
-        z: (random() - 0.5) * 20,
-        scale: 0.1 + random() * 0.6,
-        rot: random() * Math.PI
-      });
-    }
-    return result;
-  }, []);
-
-  return (
-    <group>
-      {/* Ocean floor */}
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -5, 0]}>
-        <planeGeometry args={[60, 30, 32, 32]} />
-        <meshStandardMaterial color="#0a1520" roughness={0.9} />
-      </mesh>
-      {/* Rocks */}
-      {rocks.map((rock, index) => (
-        <mesh key={index} position={[rock.x, -4.8, rock.z]} rotation={[0, rock.rot, 0]} scale={rock.scale}>
-          <dodecahedronGeometry args={[1, 1]} />
-          <meshStandardMaterial color="#1a2530" roughness={1} />
+      {[-0.41, 0.41].map(y => (
+        <mesh key={y} position={[0, y, 0]}>
+          <cylinderGeometry args={[0.28, 0.28, 0.075, 20]} />
+          <meshBasicMaterial color="#71efff" toneMapped={false} />
         </mesh>
       ))}
     </group>
   );
 }
 
-// --- Complete Scene ---
-const UnderseaScene = ({ faults, cableLength }) => {
-  const uniqueFaults = [];
-  const seenTypes = new Set();
-  for (const f of (faults ?? [])) {
-    if (f.estimated_distance_m == null) continue;
-    const key = f.fault_type ?? 'Unknown';
-    if (!seenTypes.has(key) && f.fault_type !== 'Normal') {
-      seenTypes.add(key);
-      uniqueFaults.push(f);
-    }
-    if (uniqueFaults.length >= 5) break;
-  }
-
-  const cableLengthKm = (cableLength || 3800000) / 1000;
-
+function Signal({ curve, offset }) {
+  const pulse = useRef();
+  useFrame(({ clock }) => {
+    const t = (clock.elapsedTime * 3.4 / curve.getLength() + offset) % 1;
+    curve.getPointAt(t, pulse.current.position);
+    pulse.current.quaternion.setFromUnitVectors(up, curve.getTangentAt(t));
+  });
   return (
-    <>
-      <color attach="background" args={["#03101c"]} />
-      <fogExp2 attach="fog" args={["#03101c", 0.02]} />
-      <ambientLight intensity={0.5} color="#4488ff" />
-      <directionalLight position={[-10, 15, 5]} intensity={1.5} color="#cceeff" />
-      
-      {/* Sea Snow */}
-      <Sparkles count={300} scale={[50, 15, 15]} size={1.2} speed={0.1} opacity={0.3} color="#ffffff" />
-
-      <Seabed />
-      <Cable />
-      <CableSupports />
-      <DistanceMarkers cableLengthKm={cableLengthKm} />
-
-      <DataPulse speed={0.05} offset={0} />
-      <DataPulse speed={0.05} offset={0.33} />
-      <DataPulse speed={0.05} offset={0.66} />
-
-      <LandingStation position={cableStart} label="STATION A (West)" />
-      <LandingStation position={cableEnd} label="STATION B (East)" />
-
-      {uniqueFaults.map((f, i) => (
-        <FaultMarker 
-          key={i}
-          cableLengthKm={cableLengthKm}
-          faultDistanceKm={(parseFloat(f.estimated_distance_m ?? 0)) / 1000}
-          faultType={(f.fault_type ?? 'Fault').replace(/_/g, ' ')}
-        />
-      ))}
-
-      <OrbitControls enableDamping dampingFactor={0.05} minDistance={10} maxDistance={35} maxPolarAngle={Math.PI / 2 - 0.1} />
-    </>
-  );
-};
-
-// --- Exported Wrapper ---
-export default function CableGraphic({ faults, cableLength = 3800000 }) {
-  return (
-    <div style={{ width: "100%", height: "400px", borderRadius: "10px", overflow: "hidden", background: "#03101c", border: "1px solid var(--glass-border)" }}>
-      <Canvas camera={{ position: [0, 8, 20], fov: 45 }} dpr={[1, 2]}>
-        <UnderseaScene faults={faults} cableLength={cableLength} />
-      </Canvas>
-    </div>
+    <group ref={pulse}>
+      <mesh scale={[1, 2.2, 1]}>
+        <sphereGeometry args={[0.23, 16, 12]} />
+        <meshBasicMaterial color="#f0ffff" />
+      </mesh>
+      <Halo size={2.5} color="#51faff" />
+    </group>
   );
 }
+
+function Fault({ position }) {
+  return (
+    <group position={position}>
+      <mesh>
+        <sphereGeometry args={[0.39, 24, 16]} />
+        <meshBasicMaterial color="#ff2138" />
+      </mesh>
+      <mesh rotation={[-Math.PI / 2, 0, 0]}>
+        <torusGeometry args={[0.97, 0.068, 10, 48]} />
+        <meshBasicMaterial color="#ff4257" />
+      </mesh>
+      <Halo size={3.9} color="#ff3020" />
+    </group>
+  );
+}
+
+function placedFaults(faults, length) {
+  const markers = [];
+  for (const fault of faults) {
+    const metres = fault.estimated_distance_m;
+    if (!length || !Number.isFinite(metres) || metres < 0 || metres > length || fault.fault_type === 'Normal') continue;
+    if (markers.some(item => item.estimated_distance_m === metres)) continue;
+    markers.push(fault);
+    if (markers.length === 5) break;
+  }
+  return markers;
+}
+
+// Keep text in the dashboard DOM so it stays crisp at every camera zoom.
+function positionLabel(element, point, scaleX, camera, size) {
+  if (!element) return;
+  const projected = point.clone();
+  projected.x *= scaleX;
+  projected.project(camera);
+  const x = (projected.x + 1) * size.width / 2;
+  const y = (1 - projected.y) * size.height / 2;
+  element.classList.toggle('near-ruler', y > size.height - 135);
+  element.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+}
+
+function Route({ length, markers, playing, stationA, stationB, faultLabel }) {
+  const span = displaySpan(length);
+  const curve = useMemo(() => createRoute(span), [span]);
+  const line = useRef();
+  const width = useRef(span);
+  const sections = Math.max(3, Math.round(span / 7));
+  const start = curve.getPointAt(0);
+  const end = curve.getPointAt(1);
+  const positions = markers.map(fault => curve.getPointAt(fault.estimated_distance_m / length));
+
+  useFrame(({ camera, size, invalidate }, delta) => {
+    // Keep the route and its annotations together through interrupted transitions.
+    width.current = THREE.MathUtils.damp(width.current, span, 7, Math.min(delta, 0.05));
+    if (Math.abs(width.current - span) > 0.005) invalidate();
+    else width.current = span;
+    line.current.scale.x = width.current / span;
+    positionLabel(stationA.current, start, line.current.scale.x, camera, size);
+    positionLabel(stationB.current, end, line.current.scale.x, camera, size);
+    if (positions.length) positionLabel(faultLabel.current, positions[0], line.current.scale.x, camera, size);
+  });
+
+  return (
+    <group ref={line}>
+      <mesh castShadow receiveShadow>
+        <tubeGeometry args={[curve, 220, 0.185, 24, false]} />
+        <meshStandardMaterial color="#ff8010" roughness={0.32} metalness={0.12} />
+      </mesh>
+      {Array.from({ length: sections - 1 }, (_, i) => (
+        <Coupling key={i} curve={curve} fraction={(i + 1) / sections} />
+      ))}
+      {playing && [0, 0.33, 0.66].map(offset => <Signal key={offset} curve={curve} offset={offset} />)}
+      <Terminal position={start} direction={1} />
+      <Terminal position={end} direction={-1} />
+      {positions.map((point, i) => <Fault key={markers[i].estimated_distance_m} position={point} />)}
+    </group>
+  );
+}
+
+function setZoom(orbit, zoom) {
+  orbit.object.zoom = THREE.MathUtils.clamp(zoom, orbit.minZoom, orbit.maxZoom);
+  orbit.object.updateProjectionMatrix();
+  orbit.dispatchEvent({ type: 'change' });
+}
+
+function CameraControls({ controls, dataset, backdrop }) {
+  const size = useThree(state => state.size);
+  const zoom = Math.min(size.width / 42, size.height / 19);
+  useLayoutEffect(() => {
+    const orbit = controls.current;
+    if (!orbit) return;
+    orbit.reset();
+    setZoom(orbit, zoom);
+    orbit.saveState();
+  }, [controls, dataset, zoom]);
+
+  // Shift the framing toward the seabed on zoom. The distant reef moves
+  // more slowly than the foreground hardware as the inspection angle changes.
+  useFrame(({ camera }) => {
+    const orbit = controls.current;
+    if (!orbit || !backdrop.current) return;
+    const yaw = orbit.getAzimuthalAngle();
+    const tilt = initialAngle - orbit.getPolarAngle();
+    const offset = -FLOOR * (camera.zoom - zoom) * Math.sin(orbit.getPolarAngle())
+      + Math.abs(yaw) * zoom * 1.7;
+    if (!camera.view || camera.view.offsetY !== offset ||
+        camera.view.width !== size.width || camera.view.height !== size.height) {
+      camera.setViewOffset(size.width, size.height, 0, offset, size.width, size.height);
+    }
+    const scale = 1 + Math.abs(yaw) * 0.32 + Math.abs(tilt) * 1.6 +
+      Math.max(0, camera.zoom / zoom - 1) * 0.42;
+    backdrop.current.style.setProperty('transform',
+      `translate(${yaw * 12}%, ${-tilt * 45}%) scale(${scale})`);
+  }, -0.5);
+
+  return (
+    <OrbitControls ref={controls} enableDamping enablePan={false}
+      minPolarAngle={0.75} maxPolarAngle={1.32} minAzimuthAngle={-0.32} maxAzimuthAngle={0.32}
+      minZoom={zoom * 0.8} maxZoom={zoom * 3.5} />
+  );
+}
+
+function CableGraphic({ faults, cableLength, source, dataset, playing }) {
+  const controls = useRef();
+  const backdrop = useRef();
+  const stationA = useRef();
+  const stationB = useRef();
+  const faultLabel = useRef();
+  const length = Number.isFinite(cableLength) && cableLength > 0 ? cableLength : null;
+  const markers = placedFaults(faults, length);
+  const description = { simulated: 'Simulated route', testbed: 'Optical testbed' }[source] ?? 'Cable route';
+  const zoomBy = factor => {
+    const orbit = controls.current;
+    if (!orbit) return;
+    setZoom(orbit, orbit.object.zoom * factor);
+  };
+
+  return (
+    <section className="cable-scene" aria-label="Interactive 3D cable route">
+      <div className="route-backdrop" ref={backdrop} />
+      <Canvas orthographic shadows frameloop={playing ? 'always' : 'demand'}
+              camera={{ position: initialView, near: 0.1, far: 160 }}
+              dpr={[1, 1.75]} gl={{ antialias: true, alpha: true }}>
+        <hemisphereLight args={['#bfeaff', '#286688', 1.65]} />
+        <directionalLight position={[5, 22, -10]} intensity={3.5} color="#f0ffff"
+          castShadow shadow-mapSize={[2048, 1024]} shadow-radius={3}
+          shadow-camera-left={-22} shadow-camera-right={22}
+          shadow-camera-top={12} shadow-camera-bottom={-12} shadow-normalBias={0.02} />
+        <directionalLight position={[-12, 7, 18]} intensity={1.1} color="#b4eaff" />
+        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, FLOOR, 0]} receiveShadow>
+          <planeGeometry args={[100, 100]} />
+          <shadowMaterial transparent opacity={0.55} color="#001128" />
+        </mesh>
+        <Sparkles count={180} size={1.6} speed={0.2} scale={[42, 13, 16]} opacity={0.36} color="#d9ffff" />
+        <Route length={length} markers={markers} playing={playing}
+               stationA={stationA} stationB={stationB} faultLabel={faultLabel} />
+        <CameraControls controls={controls} dataset={dataset} backdrop={backdrop} />
+      </Canvas>
+      <div className="route-anchor" ref={stationA}>
+        <div className="route-station">Station A{length && <span>0 m</span>}</div>
+      </div>
+      <div className="route-anchor" ref={stationB}>
+        <div className="route-station">Station B{length && <span>{formatDistance(length)}</span>}</div>
+      </div>
+      {markers.length > 0 && <div className="route-anchor" ref={faultLabel}>
+        <div className="route-fault">
+          {formatDistance(markers[0].estimated_distance_m)} from A
+          <span>{markers[0].fault_type?.replaceAll('_', ' ')}</span>
+        </div>
+      </div>}
+      <div className="route-title">
+        {description}
+        <strong>{length ? formatDistance(length) : 'Length unavailable'}</strong>
+      </div>
+      <div className="route-tools">
+        <button aria-label="Zoom in" title="Zoom in" onClick={() => zoomBy(1.25)}><Plus size={17} /></button>
+        <button aria-label="Zoom out" title="Zoom out" onClick={() => zoomBy(0.8)}><Minus size={17} /></button>
+        <button aria-label="Reset 3D view" title="Reset 3D view" onClick={() => controls.current?.reset()}><Scan size={17} /></button>
+      </div>
+      {length && (
+        <div className="route-ruler" aria-label="Distance from Station A"
+             style={{ width: (100 * displaySpan(length) / 42) + '%' }}>
+          {[0, 0.25, 0.5, 0.75, 1].map(t => <span key={t}>{formatDistance(length * t)}</span>)}
+          {markers.map(f => (
+            <i key={f.estimated_distance_m} style={{ left: (100 * f.estimated_distance_m / length) + '%' }}
+               title={formatDistance(f.estimated_distance_m) + ' from Station A'} />
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+export default memo(CableGraphic);

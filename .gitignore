@@ -16,6 +16,8 @@ ENV/
 
 # ── Secrets / env files ───────────────────────────────────────
 .env
+.env.*
+!.env.example
 .streamlit/
 
 # ── Model weights (large binary — keep out of git) ────────────
@@ -26,12 +28,22 @@ saved_model/*.pkl
 # ── Generated outputs ─────────────────────────────────────────
 evaluation_plots/
 generated_reports/
+model_registry/
+checkpoints/threshold.pkl
+checkpoints/probability_threshold.pkl
 monitor.sqlite3*
 /*.csv
 *.zip
 
 # ── Scratch / one-off dev scripts ─────────────────────────────
 scratch/
+cla/
+scrnshts/
+diagrams/
+/*[Cc]hat*.md
+undersea-dashboard.html
+fetch_metropt3.py
+fetch_optical_real.py
 debug_load.py
 test_core.py
 eval_real.py
@@ -59,6 +71,14 @@ undersea_cable_diagrams.md
 
 # ── Allow datasets directory (real-world data) ────────────────
 !datasets/
+datasets/external_research/
+datasets/field_incidents/
+datasets/optical_real*.csv
+datasets/optical_240km*.csv
+datasets/synthetic_cable_*.csv
+datasets/high_freq_sensing*.csv
+datasets/grid_stability*.csv
+datasets/opcua_live*.csv
 # Exclude large raw source files (>10MB — use fetch_azure_pdm.py to regenerate)
 datasets/_pdm_telemetry_raw.csv
 datasets/_pdm_failures_raw.csv

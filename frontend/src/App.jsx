@@ -46,16 +46,6 @@ function ProgressBar({ current, total }) {
   );
 }
 
-function EmptyState() {
-  return (
-    <div className="empty-state">
-      <div className="empty-icon">📡</div>
-      <h3>System Idle</h3>
-      <p>Choose a live cable or a recording to begin.</p>
-    </div>
-  );
-}
-
 /* ── Live UTC Clock with bioluminescent glow ─────────────────────────────── */
 function LiveClock() {
   const [time, setTime] = useState('');
@@ -128,7 +118,7 @@ function ForensicAnalysisTab({ faultLog, datasetName, cableLength, onExport }) {
   const latest = faultLog[0];
   const distM = latest.estimated_distance_m;
   const distA = distM;
-  const distB = distM == null ? null : cableLength - distM;
+  const distB = distM == null || cableLength == null ? null : cableLength - distM;
   const severityStr = latest.severity?.toUpperCase() || "UNKNOWN";
   
   return (
@@ -277,6 +267,7 @@ function FaultHistoryTab({ faultLog, selectedDS }) {
 export default function App() {
   const [cables, setCables] = useState([]);
   const [datasets,   setDatasets]   = useState([]);
+  const [routes, setRoutes] = useState({});
   const [selectedDS, setSelectedDS] = useState('');
   const [speed,      setSpeed]      = useState('2×');
   const [wsStatus,   setWsStatus]   = useState('disconnected');
@@ -341,8 +332,11 @@ export default function App() {
       .then(r => r.json())
       .then(d => {
         if (d.datasets?.length) {
+          setRoutes(d.routes ?? {});
           setDatasets(d.datasets);
-          setSelectedDS(d.datasets.includes('showcase_electrical_3min.csv') ? 'showcase_electrical_3min.csv' : d.datasets[0]);
+          const preferred = d.datasets.includes('showcase_electrical_3min.csv')
+            ? 'showcase_electrical_3min.csv' : d.datasets[0];
+          setSelectedDS(current => current || preferred);
         }
       })
       .catch(console.error);
@@ -438,6 +432,8 @@ export default function App() {
 
   /* ── Derived state ───────────────────────────────────────────────────── */
   const isPlaying = wsStatus === 'live' || wsStatus === 'connecting';
+  const cableLength = latestData?.cable_length ?? routes[selectedDS]?.length_m;
+  const lengthSource = latestData?.cable_length_source ?? routes[selectedDS]?.source;
   const sev     = latestData ? severityOf(latestData.anomaly_score) : null;
   const dotCls  = wsStatus === 'live'  ? 'green'
                 : wsStatus === 'error' ? 'red' : 'yellow';
@@ -484,7 +480,11 @@ export default function App() {
               disabled={isPlaying}
               value={selectedDS}
               onChange={e => {
+                wsRef.current?.close();
+                wsRef.current = null;
                 setSelectedDS(e.target.value);
+                setDataBuffer([]);
+                setPrevData(null);
                 setFaultLog([]);
                 setLatestData(null);
                 setProgress({ current: 0, total: 0 });
@@ -568,7 +568,7 @@ export default function App() {
       </div>
 
       {/* ── Metrics ─────────────────────────────────────────────────────── */}
-      <MetricsGrid data={latestData} prevData={prevData} />
+      {(latestData || isPlaying) && <MetricsGrid data={latestData} prevData={prevData} />}
 
       {/* ── Tab Bar ─────────────────────────────────────────────────────── */}
       <div className="tab-bar" role="tablist">
@@ -621,27 +621,20 @@ export default function App() {
       {/* ── Tab Content ─────────────────────────────────────────────── */}
       <main id="main-content">
         {activeTab === 'monitor' && (
-        !latestData && !isPlaying ? (
-          <EmptyState />
-        ) : (
           <div className="main-grid">
             <div className="left-col">
 
               {/* Cable route panel */}
-              <div className="panel">
-                <div className="panel-hdr">
-                  <div className="panel-hdr-left">Cable route - fault log positions</div>
-                </div>
-                <CableGraphic faults={faultLog} cableLength={latestData?.cable_length} />
-              </div>
+              <CableGraphic faults={faultLog} cableLength={cableLength} source={lengthSource}
+                            dataset={selectedDS} playing={wsStatus === 'live'} />
 
               {/* Telemetry + anomaly charts */}
-              <div className="panel">
+              {(isPlaying || latestData) && <div className="panel">
                 <div className="panel-hdr">
                   <div className="panel-hdr-left">Live Telemetry &amp; Anomaly Score</div>
                 </div>
                 <LiveCharts data={dataBuffer} threshold={latestData?.threshold} />
-              </div>
+              </div>}
             </div>
 
             {/* Right sidebar — fault log */}
@@ -672,7 +665,7 @@ export default function App() {
                     <span>Time</span><span>Type</span><span>Sev.</span><span>Log dist.</span>
                   </div>
                   {faultLog.length === 0 ? (
-                  <div className="empty-log">System nominal — no faults detected.</div>
+                  <div className="empty-log">{latestData ? 'No faults logged.' : 'Waiting for readings'}</div>
                 ) : (
                   <div className="fault-log-scroll" style={{ flex: 1, minHeight: '200px' }}>
                     {faultLog.slice(0, 100).map((f, idx) => {
@@ -698,7 +691,6 @@ export default function App() {
               </div>
             </div>
           </div>
-        )
       )}
 
       {/* ── Analysis Tab ────────────────────────────────────────────────── */}
@@ -706,7 +698,7 @@ export default function App() {
         <ForensicAnalysisTab 
           faultLog={faultLog} 
           datasetName={selectedDS} 
-          cableLength={latestData?.cable_length ?? 3800000} 
+          cableLength={cableLength}
           onExport={() => exportPDF(faultLog, selectedDS)}
         />
       )}

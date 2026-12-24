@@ -5,7 +5,7 @@
 
 ## Project overview
 
-The dashboard replays recorded and simulated cable telemetry through a Conv-Transformer detector. FastAPI serves predictions and streams replay frames to React over WebSocket. The dashboard shows per-sensor reconstruction errors and exports fault events as CSV and PDF.
+FastAPI streams live readings and recorded telemetry to a React dashboard. The dashboard maps logged positions onto an interactive 3D route and exports fault events as CSV and PDF. The two optical testbed replays use a power-drop rule. Other replays and live monitoring use the configured Conv-Transformer.
 
 ---
 
@@ -35,6 +35,13 @@ The dashboard replays recorded and simulated cable telemetry through a Conv-Tran
 | `model.py`     | Conv-Transformer Autoencoder architecture (9 features + 10 domain channels) |
 | `config.py`    | Single source of truth for all hyper-parameters and constants |
 | `simulator.py` | Generates multi-modal sensor data with fault injection |
+| `monitoring.py`, `incidents.py` | Persist readings and track incident confirmation and recovery |
+| `optical.py` | Align optical telemetry and calibrate the replay power limit |
+| `opcua_bridge.py` | Send OPC UA readings to the live API |
+| `checkpoints/` | Bundled model and scaler for a fresh checkout |
+| `datasets/` | Testbed recordings, showcase replays and training inputs |
+| `tools/` | Download optional field data and collect OPC UA samples |
+| `benchmarks/` | Electrical simulation, optical replay and field compatibility checks |
 | `evaluate.py`  | Performance analytics (ROC, PR, Confusion Matrix) |
 | `reports/`     | PDF/CSV forensic report generator |
 | `tests/`       | API and model integration tests |
@@ -58,11 +65,11 @@ make run-api
 ### 2. Frontend (React + Vite)
 ```bash
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
 
-Open **http://localhost:5173** for the dashboard.
+Open **http://localhost:5173** for the dashboard. Select a recording to preview the cable, then select **Start Stream**. The API uses the bundled checkpoint unless a trained model is available in `saved_model/` or `MODEL_PATH` selects another directory.
 
 ### 3. Docker (full stack)
 ```bash
@@ -107,7 +114,7 @@ For `POST /predict/batch`, send at least 61 chronological readings in `readings`
 
 ## Electrical simulation benchmark
 
-Run `python benchmark_electrical.py` to train a separate candidate. It uses six generated recordings for training, two for threshold calibration and three for testing. Windows stay within each recording. The second evaluation uses the bundled electrical showcase. The script saves the model, scaler, probability threshold and metrics under `evaluation_plots/electrical_candidate/`. Running it again replaces those candidate files.
+Run `python -m benchmarks.electrical` from the repository root to train a separate candidate. It uses six generated recordings for training, two for threshold calibration and three for testing. Windows stay within each recording. The second evaluation uses the bundled electrical showcase. The script saves the model, scaler, probability threshold and metrics under `evaluation_plots/electrical_candidate/`. Running it again replaces those candidate files.
 
 Precision, recall and F1 count samples. Each contiguous labeled fault counts as detected if it contains any alarm. Diagnosis uses the most frequent alarm class within that interval. Repeated dashboard notifications can therefore describe a single event. These recordings measure simulated electrical behavior only.
 
@@ -119,7 +126,23 @@ Select `optical_HardFailure_dataset.csv` or `optical_SoftFailure_dataset.csv` in
 
 The replay pairs each Ampli1 input-power sample with the latest SPO2 receiver reading no more than six seconds old. It uses the normal period to set a limit at the lower of 6 dB below median power and 1 dB below minimum power. A score of 0.5 marks that limit. The score measures relative power loss. Two consecutive readings below the limit confirm an incident. No cable position is inferred.
 
-Run `python benchmark_optical.py` to compare the default multimodal detector, a fixed 6 dB drop and the confirmed rule. The results in `evaluation_plots/optical_metrics.json` include per-sample metrics and new alerts inside each contiguous labeled interval. A false start is an alert opening outside these intervals. The rule was developed using these same two testbed recordings. Independent field validation is still needed.
+Run `python -m benchmarks.optical` to compare the default multimodal detector, a fixed 6 dB drop and the confirmed rule. The results in `evaluation_plots/optical_metrics.json` include per-sample metrics and new alerts inside each contiguous labeled interval. A false start is an alert opening outside these intervals. The rule was developed using these same two testbed recordings. Independent field validation is still needed.
+
+The same command writes two CSVs under `evaluation_plots/` for the neural detector and the confirmed rule.
+
+- `optical_comparison.csv` reports event hits, misses, median and 90th-percentile delay, and new alerts per healthy hour. A gap over 30 seconds resets the tracker and the 60-reading warm-up. Each scored label covers the interval until the next reading in its segment.
+- `optical_events.csv` records the first and last labeled samples, first new alert and alarm state immediately before each event. Timestamps are Unix seconds. An ongoing alarm earns no hit by itself. Delay runs from the first labeled sample to the first new alert during the event. Misses and onsets already in progress at the end of warm-up have blank delays and are excluded from delay percentiles.
+
+## Optional field benchmark
+
+From the repository root, download the six CSVs and verify their checksums. The downloader caches them in `datasets/external_research/`. Sources are the [Bristol field trial](https://github.com/hpn-bristol/Open-Source-Data-for-Multi-Domain-Network-Monitoring-and-Sensing-in-Optical-and-Wireless-Networks) and [Alibaba Cloud Transport System](https://github.com/alibaba/alibaba-cloud-transport-system).
+
+```bash
+python tools/fetch_field_data.py
+python -m benchmarks.field
+```
+
+The benchmark writes `optical_compatibility.csv` and `optical_field_streams.csv` under `evaluation_plots/`. It uses the first 60 hourly input-power readings per amplifier and statistic as an unlabeled reference. Two consecutive low readings confirm an alert. Missing hours interrupt confirmation and are excluded from observed time. Stream-hours sum coverage across amplifiers, including overlapping periods. Field alert frequency measures activity on these unlabeled streams. Accuracy and warning time require independently timed faults.
 
 ## Incident history
 
@@ -150,10 +173,9 @@ for a total of 19 input features per timestep.
 |---------|-------------|
 | Replay | WebSocket playback at selectable speeds |
 | 📊 Metrics Grid | Live voltage, current, temperature, vibration, and optical OSNR |
-| 3D cable route | Positions from the companion fault log |
+| 3D cable route | Dataset-specific distance ruler, orbit controls and logged fault positions |
 | Reconstruction errors | Sensors with the largest reconstruction errors |
 | 📄 Forensic Reports | Generate PDF/CSV reports of detected events |
-| 🌓 Dark Mode | Premium glassmorphism UI with bioluminescent accents |
 
 ---
 
@@ -189,6 +211,8 @@ The alarm score is 1 minus the normal class probability. Scores above the saved 
 ## Fault locations
 
 The API looks up each event in the accompanying fault log. These positions can be simulated. Events without a valid matching distance appear as unavailable and have no map marker.
+
+For a custom recording, include a constant positive `cable_length_m` or `cable_length_km` column, or use a filename such as `route_240km.csv`. The schematic compresses long routes to fit the screen. The testbed spans 240 km. Simulated examples use the lengths defined by their generators. Recordings with unknown length have no distance ruler.
 
 ---
 

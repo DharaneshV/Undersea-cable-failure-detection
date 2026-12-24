@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 
 import numpy as np
@@ -18,7 +19,7 @@ from pydantic import AwareDatetime, BaseModel, Field, validator
 from sqlalchemy import select
 from monitoring import after, database, ingest, live_history, reports, samples
 from model import CableFaultDetector
-from config import SEQ_LEN, FEATURES, NORMAL_PROFILES
+from config import CABLE_LENGTH, SEQ_LEN, FEATURES, NORMAL_PROFILES
 from utils import ema
 from incidents import IncidentTracker
 from optical import PHASE_START, optical_trace, power_replay
@@ -151,11 +152,47 @@ def match_fault_distance(sample_idx: int, fault_log: list) -> float | None:
                 pass
     return None
 
+# Distances used by the project generators for their simulated fault logs.
+SIMULATED_LENGTHS = {
+    "showcase_electrical_3min.csv": CABLE_LENGTH,
+    "showcase_optical_3min.csv": CABLE_LENGTH,
+    "real_uci_ai4i.csv": 200_000,
+    "azure_pdm.csv": 500,
+    "azure_pdm_full.csv": 500,
+    "showcase_real_azure_pdm.csv": 500,
+    "my_kaggle_data.csv": 500,
+    "opcua_live.csv": 500,
+}
+
+
+def route_metadata(name, sample):
+    """Resolve a fixed recording length in metres for selection and replay."""
+    for column, factor in (("cable_length_m", 1), ("cable_length_km", 1000),
+                           ("length_km", 1000), ("cable_length", 1)):
+        if column in sample:
+            values = pd.to_numeric(sample[column], errors="coerce").dropna().unique()
+            if len(values) == 1:
+                metres = float(values[0]) * factor
+                if np.isfinite(metres) and metres > 0:
+                    return {"length_m": metres, "source": "recording"}
+    # The publisher's hard and soft recordings share three 80 km spans.
+    if name in PHASE_START:
+        return {"length_m": 240_000, "source": "testbed"}
+    match = re.search(r"(?<![\d.])(\d+(?:\.\d+)?)\s*(km|m)(?![a-z0-9])", Path(name).stem, re.I)
+    if match:
+        metres = float(match[1]) * (1000 if match[2].lower() == "km" else 1)
+        if np.isfinite(metres) and metres > 0:
+            return {"length_m": metres, "source": "filename"}
+    if name in SIMULATED_LENGTHS:
+        return {"length_m": SIMULATED_LENGTHS[name], "source": "simulated"}
+    return {"length_m": None, "source": "unknown"}
+
+
 @app.get("/datasets")
 def get_datasets():
     if not os.path.exists("datasets"):
-        return {"datasets": []}
-    files = []
+        return {"datasets": [], "routes": {}}
+    routes = {}
     required = set(NORMAL_PROFILES)
     for name in sorted(os.listdir("datasets")):
         if not name.endswith(".csv") or name.endswith("_fault_log.csv"):
@@ -164,10 +201,10 @@ def get_datasets():
         try:
             sample = pd.read_csv(path, nrows=SEQ_LEN + 1)
             if name in PHASE_START or (len(sample) > SEQ_LEN and required.issubset(sample.columns)):
-                files.append(name)
+                routes[name] = route_metadata(name, sample)
         except (OSError, ValueError):
             continue
-    return {"datasets": files}
+    return {"datasets": list(routes), "routes": routes}
 
 
 @app.get("/status")
@@ -405,7 +442,8 @@ async def websocket_stream(websocket: WebSocket, dataset: str, speed: str = "2×
     await websocket.accept()
     try:
         csv_path = os.path.join("datasets", dataset)
-        if dataset not in (await asyncio.to_thread(get_datasets))["datasets"]:
+        catalog = await asyncio.to_thread(get_datasets)
+        if dataset not in catalog["datasets"]:
             await websocket.send_text(json.dumps({"error": "Dataset not found"}))
             await websocket.close()
             return
@@ -448,17 +486,8 @@ async def websocket_stream(websocket: WebSocket, dataset: str, speed: str = "2×
             sensor_names = NORMAL_PROFILES if getattr(det, "electrical_only", False) else FEATURES[:-1]
         window = SEQ_LEN
         
-        # Dynamically determine cable length from dataset name if possible
-        import re
-        match_km = re.search(r'(\d+)km', dataset.lower())
-        match_k = re.search(r'(\d+)k', dataset.lower())
-        if match_km:
-            current_cable_length = float(match_km.group(1)) * 1000.0
-        elif match_k:
-            current_cable_length = float(match_k.group(1)) * 1000.0
-        else:
-            from config import CABLE_LENGTH
-            current_cable_length = CABLE_LENGTH
+        route = catalog["routes"][dataset]
+        current_cable_length = route["length_m"]
 
         speed_map = {"0.25×": 0.10, "0.5×": 0.05, "1×": 0.02, "2×": 0.01, "5×": 0.004, "Max": 0}
         delay = speed_map.get(speed, 0.01)
@@ -506,7 +535,7 @@ async def websocket_stream(websocket: WebSocket, dataset: str, speed: str = "2×
                 dist = match_fault_distance(i, fault_log)
                 sev_label, _ = severity_of(sc, thr)
                 
-                if dist is not None and dist > current_cable_length:
+                if dist is not None and current_cable_length is not None and dist > current_cable_length:
                     dist = None
                 fault_obj = {
                     "_idx": i, 
@@ -568,6 +597,7 @@ async def websocket_stream(websocket: WebSocket, dataset: str, speed: str = "2×
                 "new_fault":    new_fault,
                 "updated_fault": updated_fault,
                 "cable_length": current_cable_length,
+                "cable_length_source": route["source"],
             }
             await websocket.send_text(json.dumps(payload))
 

@@ -8,6 +8,19 @@ from incidents import IncidentTracker
 from optical import PHASE_START, optical_trace, power_replay
 
 
+@pytest.mark.parametrize("filename,fields,expected", [
+    ("short_12.5km.csv", {}, 12_500),
+    ("local_350m.csv", {}, 350),
+    ("synthetic_cable_50k.csv", {}, None),
+    ("demo_240km.csv", {"cable_length_m": [730]}, 730),
+    ("demo.csv", {"cable_length_km": [0.25]}, 250),
+    ("demo.csv", {"cable_length_m": [-1]}, None),
+    ("azure_pdm.csv", {}, 500),
+])
+def test_recording_length(filename, fields, expected):
+    assert api.route_metadata(filename, pd.DataFrame(fields))["length_m"] == expected
+
+
 @pytest.mark.integration
 def test_checkpoint_replay_matches_rest(tmp_path, monkeypatch):
     name = "showcase_electrical_3min.csv"
@@ -31,6 +44,7 @@ def test_checkpoint_replay_matches_rest(tmp_path, monkeypatch):
         with client.websocket_connect(f"/ws/stream?dataset={name}&speed=Max") as ws:
             for prediction in predictions:
                 frame = ws.receive_json()
+                assert frame["cable_length"] == 3_800_000
                 assert frame["index"] == prediction["index"]
                 assert frame["is_fault"] == prediction["is_anomaly"]
                 assert frame["anomaly_score"] == pytest.approx(prediction["anomaly_score"])
@@ -100,6 +114,7 @@ def test_replay_revises_early_diagnosis_and_keeps_sustained_changes(tmp_path, mo
 
 @pytest.mark.parametrize("name", PHASE_START)
 def test_optical_replay_uses_power_without_labels(name, monkeypatch):
+    assert api.get_datasets()["routes"][name] == {"length_m": 240_000, "source": "testbed"}
     trace = optical_trace(pd.read_csv(f"datasets/{name}"))
     frame, _, limit = power_replay(trace.drop(columns="label"), PHASE_START[name])
     monkeypatch.setattr(api, "get_detector", lambda: pytest.fail("Unexpected ML inference"))
@@ -109,6 +124,7 @@ def test_optical_replay_uses_power_without_labels(name, monkeypatch):
             data = ws.receive_json()
             if data.get("done"):
                 break
+            assert data["cable_length"] == 240_000
             assert data["power_limit_dbm"] == limit
             if data["new_fault"]:
                 starts.append(data["index"])

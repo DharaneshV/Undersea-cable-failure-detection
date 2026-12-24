@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.env*
+*.log
+src/assets/hero.png
+src/assets/react.svg
+src/assets/vite.svg
+public/icons.svg
+public/favicon.svg

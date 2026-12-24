@@ -94,7 +94,7 @@ function SensorChart({ sensor, data }) {
         <span className="chart-label">{sensor.label} ({sensor.unit})</span>
       </div>
       <ResponsiveContainer width="100%" height={108}>
-        <AreaChart data={data} margin={{ top: 4, right: 4, left: -24, bottom: 0 }}>
+        <AreaChart data={data} margin={{ top: 4, right: 4, left: 0, bottom: 0 }}>
           <defs>
             <linearGradient id={`${sensor.gradId}-inner`} x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%"   stopColor={sensor.color} stopOpacity={0.50} />
@@ -149,7 +149,7 @@ function AnomalyChart({ data, threshold }) {
         )}
       </div>
       <ResponsiveContainer width="100%" height={118}>
-        <AreaChart data={data} margin={{ top: 4, right: 4, left: -24, bottom: 0 }}>
+        <AreaChart data={data} margin={{ top: 4, right: 4, left: 0, bottom: 0 }}>
           <defs>
             <linearGradient id="gAnomalyInner" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%"   stopColor={lineColor} stopOpacity={0.55} />

@@ -62,7 +62,7 @@ switch ($Command) {
     "test" {
         Write-Step "Running tests..."
         Activate-Venv
-        python -m pytest test_core.py -v
+        python -m pytest tests -v
     }
 
     "run-api" {
